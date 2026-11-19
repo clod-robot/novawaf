@@ -20,7 +20,7 @@
 #include "novawaf/detect/ips_engine.h"
 
 // 引擎版本号：与仓库根 VERSION 文件一致，发版时同步更新
-#define NOVAWAF_VERSION "1.2.0-rc.5"
+#define NOVAWAF_VERSION "1.2.0-rc.6"
 #include "novawaf/detect/threat_intel.h"
 #include "novawaf/detect/ransomware_detector.h"
 #include "novawaf/av/clamav_client.h"
@@ -1718,8 +1718,11 @@ static void reactorLoop(int listenFd, int tlsPort, int h3Port, SSL_CTX* tlsCtx, 
                         if (whitelisted || policyPass) asyncHandled = forwardToApp();
                     }
                     _mark();  // [5] 检测/转发决策结束，进入后置处理
-                    // 观察模式 / 路径“仅记录”策略：命中攻击仅记录事件(tAttack 已置位)，不拦截、不封禁，仍转发上游
-                    if ((appMode == 1 || policyLog) && tAttack && app) {
+                    // 观察模式 / 路径“仅记录”策略：命中攻击仅记录事件(tAttack 已置位)，不拦截、不封禁，仍转发上游。
+                    // 注意不能附加 "&& app"：全局 OFF（旁路）与未注册 Host 的流量没有 app 对象，
+                    // 若要求 app 非空才降级，未注册 Host 的攻击请求会继续返回 403——与"关闭防护"语义相反。
+                    // app 为空时 forwardToApp() 无上游可转，自然退化为 502（不拦截），符合旁路预期。
+                    if ((appMode == 1 || policyLog) && tAttack) {
                         tBlocked = false;
                         asyncHandled = forwardToApp();
                     }
