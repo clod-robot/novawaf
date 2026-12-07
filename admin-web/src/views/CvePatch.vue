@@ -56,7 +56,7 @@
         <el-table-column label="用户" width="80">
           <template #default>—</template>
         </el-table-column>
-        <el-table-column label="通告方式" width="90">
+        <el-table-column label="请求方式" width="90">
           <template #default>—</template>
         </el-table-column>
         <el-table-column label="危险等级" width="90">
@@ -67,10 +67,10 @@
         <el-table-column prop="cve" label="漏洞类型" min-width="150" show-overflow-tooltip>
           <template #default="{ row }"><span class="mono cve">{{ row.cve }}</span></template>
         </el-table-column>
-        <el-table-column label="补丁文件夹" min-width="120" show-overflow-tooltip>
+        <el-table-column label="补丁文件" min-width="120" show-overflow-tooltip>
           <template #default="{ row }">{{ (row.scope && row.scope.length) ? row.scope.join(',') : '全域' }}</template>
         </el-table-column>
-        <el-table-column label="规制方式" width="90">
+        <el-table-column label="控制方式" width="90">
           <template #default="{ row }">
             <el-tag size="small" :type="row.action === 'log' ? 'info' : row.action === 'pass' ? 'success' : 'danger'" effect="plain">
               {{ actLabel(row.action) }}
@@ -108,7 +108,7 @@
             <el-option v-for="s in ['critical', 'high', 'medium', 'low']" :key="s" :label="sevLabel(s)" :value="s" />
           </el-select>
         </el-form-item>
-        <el-form-item label="规制方式">
+        <el-form-item label="控制方式">
           <el-radio-group v-model="form.action">
             <el-radio-button value="block">拦截</el-radio-button>
             <el-radio-button value="log">仅记录</el-radio-button>

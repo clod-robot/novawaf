@@ -1,7 +1,7 @@
 <template>
   <div class="login-wrap">
     <div class="mecha-panel login-box">
-      <div class="brand"><span class="logo-ico">◤</span>NovaWAF<span class="glow-cyan"> WEB应用防火墙</span></div>
+      <div class="brand"><span class="logo-ico">◤</span>上元信安<span class="glow-cyan">WEB应用防火墙</span></div>
       <div class="sub">WEB APPLICATION FIREWALL</div>
       <el-form @submit.prevent="doLogin">
         <el-input v-model="f.username" placeholder="账号" size="large" prefix-icon="User" />

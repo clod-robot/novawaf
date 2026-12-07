@@ -2,10 +2,20 @@
   <el-container class="layout">
     <!-- 深色顶栏 -->
     <el-header class="topbar" height="48px">
-      <div class="brand"><span class="logo-ico">◤</span>NovaWAF WEB应用防火墙</div>
+      <div class="brand"><span class="logo-ico">◤</span>上元信安WEB应用防火墙</div>
       <div class="top-menu">
-        <span class="top-item">帮助</span>
-        <span class="top-item">配置</span>
+        <span class="top-item">防护</span>
+        <el-dropdown @command="onCmd">
+          <span class="top-item">配置<el-icon :size="12"><ArrowDown /></el-icon></span>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="/common/deploy">部署方式</el-dropdown-item>
+              <el-dropdown-item command="/common/accel">硬件加速</el-dropdown-item>
+              <el-dropdown-item command="/system/user" divided>用户管理</el-dropdown-item>
+              <el-dropdown-item command="/system/ops">系统维护</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
       </div>
       <div class="top-right">
         <el-badge :is-dot="true" class="top-ico"><el-icon :size="16"><Bell /></el-icon></el-badge>
@@ -22,7 +32,7 @@
     <el-container class="body-row">
       <!-- 深色侧栏 -->
       <el-aside width="200px" class="sidebar">
-        <el-menu :default-active="$route.path" router background-color="#1f2630" text-color="#b7c0d0"
+        <el-menu :default-active="$route.path" :default-openeds="['应用防护']" router background-color="#1f2630" text-color="#b7c0d0"
                  active-text-color="#ffffff" class="side-menu">
           <template v-for="m in menus" :key="m.path || m.title">
             <el-menu-item v-if="!m.children" :index="m.path">
@@ -78,12 +88,11 @@ const perms = computed(() => { try { return JSON.parse(localStorage.getItem('nov
 const isAdmin = localStorage.getItem('nova_admin') === '1'
 function has(p) { return isAdmin || perms.value.includes(p) }
 
-/* 菜单：分组与命名按目标 UI 设计稿；现有功能页归入对应分组 */
+/* 菜单：分组与命名严格按 UI 设计稿；现有功能页归入对应分组 */
 const all = [
   { path: '/dashboard', title: '概览', perm: 'dashboard', icon: 'Odometer' },
-  { title: '站点规划', icon: 'Compass', children: [
-    { path: '/common/deploy', title: '部署方式', perm: 'system:deploy:view', icon: 'Monitor' },
-    { path: '/common/ipgroup', title: 'IP组管理', perm: 'waf:ipgroup:list', icon: 'Location' }
+  { title: '动态感知', icon: 'Position', children: [
+    { path: '/waf/trace', title: '溯源分析', perm: 'waf:trace:list', icon: 'Aim' }
   ] },
   { title: '日志管理', icon: 'Document', children: [
     { path: '/waf/log', title: '访问日志', perm: 'waf:log:list', icon: 'Tickets' }
@@ -94,29 +103,34 @@ const all = [
     { path: '/common/protect/api-assets', title: 'API资产与防护', perm: 'waf:apiasset:list', icon: 'DataLine' }
   ] },
   { title: '访问控制', icon: 'Lock', children: [
-    { path: '/common/protect/api-policy', title: 'API防护策略', perm: 'waf:apipolicy:list', icon: 'Connection' }
+    { path: '/common/ipgroup', title: 'IP组管理', perm: 'waf:ipgroup:list', icon: 'Location' }
   ] },
   { title: '动态防护', icon: 'Aim', children: [
-    { path: '/waf/rule', title: '防护策略', perm: 'waf:rule:list', icon: 'Setting' },
+    { path: '/waf/rule', title: '防护策略', perm: 'waf:rule:list', icon: 'Setting' }
+  ] },
+  { title: '应用防护', icon: 'Box', children: [
+    { path: '/waf/antisniff', title: '防嗅探', icon: 'View' },
     { path: '/waf/ioc', title: '攻击防护', perm: 'waf:ioc:list', icon: 'Warning' },
     { path: '/system/settings', title: 'CC防护', perm: 'system:settings:list', icon: 'Timer' },
     { path: '/waf/cve-patch', title: '虚拟补丁', perm: 'waf:rule:list', icon: 'FirstAidKit' }
   ] },
-  { title: '智能预报', icon: 'TrendCharts', children: [
-    { path: '/waf/trace', title: '溯源分析', perm: 'waf:trace:list', icon: 'Aim' }
+  { title: '智能封禁', icon: 'Ban', children: [
+    { path: '/waf/ban', title: 'IP封禁', icon: 'Ban' }
   ] },
-  { title: '访问统计', icon: 'DataAnalysis', children: [
-    { path: '/common/accel', title: '硬件加速', perm: 'system:accel:list', icon: 'Cpu' }
+  { title: '访问统计', icon: 'TrendCharts', children: [
+    { path: '/waf/statistics', title: '流量统计', icon: 'DataLine' }
   ] },
-  { title: '报表管理', icon: 'PieChart', children: [
-    { path: '/system/log', title: '审计报表', perm: 'sys:log:list', icon: 'Tickets' }
+  { title: '策略管理', icon: 'SetUp', children: [
+    { path: '/common/protect/api-policy', title: 'API防护策略', perm: 'waf:apipolicy:list', icon: 'Connection' }
   ] },
   { title: '防护白名单', icon: 'CircleCheck', children: [
     { path: '/waf/iplist', title: '黑白名单', perm: 'waf:iplist:list', icon: 'Lock' }
   ] },
-  { title: '系统管理', icon: 'Tools', children: [
-    { path: '/system/user', title: '用户管理', perm: 'sys:user:list', icon: 'User' },
-    { path: '/system/ops', title: '系统维护', perm: 'system:ops:view', icon: 'Refresh' }
+  { title: '告警中心', icon: 'Bell', children: [
+    { path: '/waf/alarm', title: '告警记录', icon: 'Bell' }
+  ] },
+  { title: '报表管理', icon: 'PieChart', children: [
+    { path: '/system/log', title: '审计报表', perm: 'sys:log:list', icon: 'Tickets' }
   ] }
 ]
 // 目录节点按子项可见性过滤：无权限时整组隐藏
@@ -126,7 +140,7 @@ function filterTree(items) {
     if (it.children) {
       const kids = filterTree(it.children)
       if (kids.length) out.push({ ...it, children: kids })
-    } else if (has(it.perm)) out.push(it)
+    } else if (!it.perm || has(it.perm)) out.push(it)
   }
   return out
 }
@@ -179,6 +193,7 @@ function closeTab(p) {
 
 async function onCmd(c) {
   if (c === 'logout') { await api.logout().catch(() => {}); localStorage.clear(); router.replace('/login') }
+  else if (typeof c === 'string' && c.startsWith('/')) router.push(c)
 }
 </script>
 
