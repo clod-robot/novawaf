@@ -39,7 +39,7 @@
         </el-menu>
       </el-aside>
 
-      <el-container class="main-col">
+      <el-container direction="vertical" class="main-col">
         <!-- 多标签页 -->
         <div class="tabsbar">
           <div v-for="t in tabs" :key="t.path" class="tab" :class="{ active: t.path === $route.path }"
@@ -200,7 +200,13 @@ const TAB_KEY = 'nova_tabs'
 function loadTabs() {
   try {
     const a = JSON.parse(localStorage.getItem(TAB_KEY) || '[]')
-    if (Array.isArray(a) && a.length && a.every(t => t && t.path && t.title)) return a
+    if (Array.isArray(a) && a.length && a.every(t => t && t.path && t.title)) {
+      // 按路径去重（历史 localStorage 可能残留重复项），概览始终保留在首位
+      const seen = new Set()
+      const uniq = a.filter(t => !seen.has(t.path) && seen.add(t.path))
+      const rest = uniq.filter(t => t.path !== '/dashboard')
+      return [{ path: '/dashboard', title: '概览' }, ...rest]
+    }
   } catch { /* 忽略损坏数据 */ }
   return [{ path: '/dashboard', title: '概览' }]
 }
@@ -276,7 +282,7 @@ async function onCmd(c) {
 :deep(.el-menu--inline) { contain: layout; transform: translateZ(0); }
 
 /* ===== 多标签页 ===== */
-.main-col { min-width: 0; }
+.main-col { min-width: 0; flex-direction: column; }
 .tabsbar { background: #fff; border-bottom: 1px solid var(--line); display: flex; align-items: stretch; flex-shrink: 0; overflow-x: auto; }
 .tab { display: flex; align-items: center; gap: 6px; padding: 0 14px; height: 34px; font-size: 12px;
   color: var(--text-soft); border-right: 1px solid var(--line); cursor: pointer; white-space: nowrap;
