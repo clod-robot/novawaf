@@ -68,7 +68,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, nextTick, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 
@@ -178,6 +178,16 @@ function onSelect() {
   openedGroups.value.forEach(i => menuRef.value?.close(i))
   openedGroups.value = []
 }
+/* EP 会因 default-active 自动展开激活项所在分组，这里强制始终收纳：
+   挂载与每次路由变化后收起所有分组，仅保留当前菜单项高亮 */
+const groupTitles = computed(() => menus.value.filter(m => m.children).map(m => m.title))
+function collapseAll() {
+  openedGroups.value = []
+  nextTick(() => groupTitles.value.forEach(t => menuRef.value?.close(t)))
+}
+onMounted(collapseAll)
+watch(() => route.path, collapseAll)
+watch(mode, collapseAll)
 
 // path -> { title, group }（按当前模式取对应菜单树，面包屑不随权限抖动）
 const flat = computed(() => {
