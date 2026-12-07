@@ -28,7 +28,15 @@ const routes = [
       { path: 'waf/antisniff', component: () => import('../views/Placeholder.vue'), meta: { title: '防嗅探' } },
       { path: 'waf/ban', component: () => import('../views/Placeholder.vue'), meta: { title: 'IP封禁' } },
       { path: 'waf/statistics', component: () => import('../views/Placeholder.vue'), meta: { title: '流量统计' } },
-      { path: 'waf/alarm', component: () => import('../views/Placeholder.vue'), meta: { title: '告警记录' } }
+      { path: 'waf/alarm', component: () => import('../views/Placeholder.vue'), meta: { title: '告警记录' } },
+      { path: 'conf/schedule', component: () => import('../views/Placeholder.vue'), meta: { title: '定时任务' } },
+      { path: 'conf/network', component: () => import('../views/Placeholder.vue'), meta: { title: '网络配置' } },
+      { path: 'conf/license', component: () => import('../views/Placeholder.vue'), meta: { title: '授权管理' } },
+      { path: 'conf/version', component: () => import('../views/Placeholder.vue'), meta: { title: '版本管理' } },
+      { path: 'conf/time', component: () => import('../views/Placeholder.vue'), meta: { title: '系统时间' } },
+      { path: 'conf/logcfg', component: () => import('../views/Placeholder.vue'), meta: { title: '日志配置' } },
+      { path: 'conf/storage', component: () => import('../views/Placeholder.vue'), meta: { title: '存储管理' } },
+      { path: 'conf/cluster', component: () => import('../views/Placeholder.vue'), meta: { title: '集群节点' } }
     ]
   }
 ]

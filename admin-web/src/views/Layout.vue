@@ -2,20 +2,10 @@
   <el-container class="layout">
     <!-- 深色顶栏 -->
     <el-header class="topbar" height="48px">
-      <div class="brand"><span class="logo-ico">◤</span>上元信安WEB应用防火墙</div>
+      <div class="brand"><span class="logo-ico">◤</span>NovaWAF WEB应用防火墙</div>
       <div class="top-menu">
         <span class="top-item">防护</span>
-        <el-dropdown @command="onCmd">
-          <span class="top-item">配置<el-icon :size="12"><ArrowDown /></el-icon></span>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="/common/deploy">部署方式</el-dropdown-item>
-              <el-dropdown-item command="/common/accel">硬件加速</el-dropdown-item>
-              <el-dropdown-item command="/system/user" divided>用户管理</el-dropdown-item>
-              <el-dropdown-item command="/system/ops">系统维护</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
+        <span class="top-item" :class="{ on: mode === 'config' }" @click="toggleConf">配置</span>
       </div>
       <div class="top-right">
         <el-badge :is-dot="true" class="top-ico"><el-icon :size="16"><Bell /></el-icon></el-badge>
@@ -32,7 +22,7 @@
     <el-container class="body-row">
       <!-- 深色侧栏 -->
       <el-aside width="200px" class="sidebar">
-        <el-menu :default-active="$route.path" :default-openeds="['应用防护']" router background-color="#1f2630" text-color="#b7c0d0"
+        <el-menu :key="mode" :default-active="$route.path" :default-openeds="mode === 'config' ? ['系统配置'] : ['应用防护']" router background-color="#1f2630" text-color="#b7c0d0"
                  active-text-color="#ffffff" class="side-menu">
           <template v-for="m in menus" :key="m.path || m.title">
             <el-menu-item v-if="!m.children" :index="m.path">
@@ -133,6 +123,38 @@ const all = [
     { path: '/system/log', title: '审计报表', perm: 'sys:log:list', icon: 'Tickets' }
   ] }
 ]
+/* 配置模式菜单：点击顶栏「配置」时左侧菜单切换为此组，其余分组收纳（仅系统配置默认展开） */
+const confMenus = [
+  { title: '计划任务', icon: 'Calendar', children: [
+    { path: '/conf/schedule', title: '定时任务', icon: 'AlarmClock' }
+  ] },
+  { title: '对象管理', icon: 'Collection', children: [
+    { path: '/common/ipgroup', title: 'IP组管理', perm: 'waf:ipgroup:list', icon: 'Location' }
+  ] },
+  { title: '系统配置', icon: 'Setting', children: [
+    { path: '/conf/network', title: '网络配置', icon: 'Connection' },
+    { path: '/conf/license', title: '授权管理', icon: 'Postcard' },
+    { path: '/conf/version', title: '版本管理', icon: 'Upload' },
+    { path: '/conf/time', title: '系统时间', icon: 'Clock' },
+    { path: '/system/user', title: '系统管理', perm: 'sys:user:list', icon: 'User' },
+    { path: '/conf/logcfg', title: '日志配置', icon: 'Tickets' },
+    { path: '/common/deploy', title: '配置管理', perm: 'system:deploy:view', icon: 'Monitor' },
+    { path: '/conf/storage', title: '存储管理', icon: 'Coin' },
+    { path: '/system/ops', title: '系统还原', perm: 'system:ops:view', icon: 'RefreshRight' },
+    { path: '/common/accel', title: '硬件加速', perm: 'system:accel:list', icon: 'Cpu' }
+  ] },
+  { title: '集群管理', icon: 'Share', children: [
+    { path: '/conf/cluster', title: '集群节点', icon: 'Share' }
+  ] }
+]
+const confPaths = new Set(confMenus.flatMap(m => (m.children || []).map(s => s.path)))
+
+// 当前视图模式：处于配置类路由即为配置模式（侧栏显示系统配置菜单）
+const mode = computed(() => (confPaths.has(route.path) ? 'config' : 'waf'))
+function toggleConf() {
+  router.push(mode.value === 'config' ? '/dashboard' : '/conf/network')
+}
+
 // 目录节点按子项可见性过滤：无权限时整组隐藏
 function filterTree(items) {
   const out = []
@@ -144,16 +166,19 @@ function filterTree(items) {
   }
   return out
 }
-const menus = computed(() => filterTree(all))
+const menus = computed(() => filterTree(mode.value === 'config' ? confMenus : all))
 
-// path -> { title, group }（用全量数据，面包屑不随权限抖动）
-const flat = {}
-for (const m of all) {
-  if (m.children) for (const s of m.children) flat[s.path] = { title: s.title, group: m.title }
-  else if (m.path) flat[m.path] = { title: m.title, group: '' }
-}
+// path -> { title, group }（按当前模式取对应菜单树，面包屑不随权限抖动）
+const flat = computed(() => {
+  const map = {}
+  for (const m of (mode.value === 'config' ? confMenus : all)) {
+    if (m.children) for (const s of m.children) map[s.path] = { title: s.title, group: m.title }
+    else if (m.path) map[m.path] = { title: m.title, group: '' }
+  }
+  return map
+})
 const crumbs = computed(() => {
-  const f = flat[route.path]
+  const f = flat.value[route.path]
   if (!f) return [String(route.meta.title || '')]
   return f.group ? [f.group, f.title] : [f.title]
 })
@@ -174,7 +199,7 @@ function persistTabs() {
 }
 watch(() => route.path, p => {
   if (!tabs.value.some(t => t.path === p)) {
-    const f = flat[p]
+    const f = flat.value[p]
     tabs.value.push({ path: p, title: f ? f.title : String(route.meta.title || p) })
   }
   persistTabs()
@@ -210,8 +235,9 @@ async function onCmd(c) {
 .brand { color: #fff; font-size: 15px; font-weight: 600; letter-spacing: .5px; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .logo-ico { color: var(--cyan); font-size: 16px; }
 .top-menu { display: flex; gap: 4px; flex: 1; }
-.top-item { color: #b7c0d0; font-size: 13px; padding: 4px 14px; border-radius: 3px; cursor: pointer; transition: background-color .2s ease, color .2s ease; }
-.top-item:hover { color: #fff; background: rgba(255, 255, 255, .08); }
+.top-item { color: #b7c0d0; font-size: 13px; padding: 4px 14px; border-radius: 3px; cursor: pointer; transition: background-color .2s ease, color .2s ease; display: inline-flex; align-items: center; }
+.top-item:hover, .top-item.on { color: #fff; background: rgba(255, 255, 255, .08); }
+.top-item.on { background: rgba(43, 107, 255, .35); }
 .top-right { display: flex; align-items: center; gap: 18px; color: #b7c0d0; }
 .top-ico { cursor: pointer; display: flex; align-items: center; transition: color .2s ease; }
 .top-ico:hover { color: #fff; }
