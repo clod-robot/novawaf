@@ -22,8 +22,9 @@
     <el-container class="body-row">
       <!-- 深色侧栏 -->
       <el-aside width="200px" class="sidebar">
-        <el-menu :key="mode" :default-active="$route.path" :default-openeds="mode === 'config' ? ['系统配置'] : ['应用防护']" router background-color="#1f2630" text-color="#b7c0d0"
-                 active-text-color="#ffffff" class="side-menu">
+        <el-menu ref="menuRef" :key="mode" :default-active="$route.path" router background-color="#1f2630" text-color="#b7c0d0"
+                 active-text-color="#ffffff" class="side-menu"
+                 @select="onSelect" @open="onGroupOpen" @close="onGroupClose">
           <template v-for="m in menus" :key="m.path || m.title">
             <el-menu-item v-if="!m.children" :index="m.path">
               <el-icon><component :is="m.icon" /></el-icon><span>{{ m.title }}</span>
@@ -167,6 +168,16 @@ function filterTree(items) {
   return out
 }
 const menus = computed(() => filterTree(mode.value === 'config' ? confMenus : all))
+
+/* 分组收纳交互：默认全部折叠；选中子菜单后自动收起分组，内容区独立铺满 */
+const menuRef = ref(null)
+const openedGroups = ref([])
+function onGroupOpen(idx) { openedGroups.value = [...new Set([...openedGroups.value, idx])] }
+function onGroupClose(idx) { openedGroups.value = openedGroups.value.filter(i => i !== idx) }
+function onSelect() {
+  openedGroups.value.forEach(i => menuRef.value?.close(i))
+  openedGroups.value = []
+}
 
 // path -> { title, group }（按当前模式取对应菜单树，面包屑不随权限抖动）
 const flat = computed(() => {
