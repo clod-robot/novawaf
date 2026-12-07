@@ -1,85 +1,123 @@
 <template>
   <el-container class="layout">
-    <el-aside width="220px" class="aside mecha-panel">
-      <div class="logo"><span class="glow-cyan">◈ NOVA</span>WAF</div>
-      <el-menu :default-active="$route.path" router background-color="transparent" text-color="#9fc4e8" active-text-color="#00e5ff">
-        <template v-for="m in menus" :key="m.path || m.title">
-          <el-menu-item v-if="!m.children" :index="m.path">
-            <el-icon><component :is="m.icon" /></el-icon><span>{{ m.title }}</span>
-          </el-menu-item>
-          <el-sub-menu v-else :index="m.title">
-            <template #title><el-icon><component :is="m.icon" /></el-icon><span>{{ m.title }}</span></template>
-            <template v-for="s in m.children" :key="s.path || s.title">
-              <el-menu-item v-if="!s.children" :index="s.path">
+    <!-- 深色顶栏 -->
+    <el-header class="topbar" height="48px">
+      <div class="brand"><span class="logo-ico">◤</span>NovaWAF WEB应用防火墙</div>
+      <div class="top-menu">
+        <span class="top-item">帮助</span>
+        <span class="top-item">配置</span>
+      </div>
+      <div class="top-right">
+        <el-badge :is-dot="true" class="top-ico"><el-icon :size="16"><Bell /></el-icon></el-badge>
+        <el-icon class="top-ico" :size="16"><Notebook /></el-icon>
+        <el-dropdown @command="onCmd">
+          <span class="user"><el-icon :size="14"><UserFilled /></el-icon>{{ user }}<el-icon :size="12"><ArrowDown /></el-icon></span>
+          <template #dropdown>
+            <el-dropdown-menu><el-dropdown-item command="logout">退出登录</el-dropdown-item></el-dropdown-menu>
+          </template>
+        </el-dropdown>
+      </div>
+    </el-header>
+
+    <el-container class="body-row">
+      <!-- 深色侧栏 -->
+      <el-aside width="200px" class="sidebar">
+        <el-menu :default-active="$route.path" router background-color="#1f2630" text-color="#b7c0d0"
+                 active-text-color="#ffffff" class="side-menu">
+          <template v-for="m in menus" :key="m.path || m.title">
+            <el-menu-item v-if="!m.children" :index="m.path">
+              <el-icon><component :is="m.icon" /></el-icon><span>{{ m.title }}</span>
+            </el-menu-item>
+            <el-sub-menu v-else :index="m.title">
+              <template #title><el-icon><component :is="m.icon" /></el-icon><span>{{ m.title }}</span></template>
+              <el-menu-item v-for="s in m.children" :key="s.path" :index="s.path">
                 <el-icon><component :is="s.icon" /></el-icon><span>{{ s.title }}</span>
               </el-menu-item>
-              <el-sub-menu v-else :index="m.title + '/' + s.title">
-                <template #title><el-icon><component :is="s.icon" /></el-icon><span>{{ s.title }}</span></template>
-                <el-menu-item v-for="t in s.children" :key="t.path" :index="t.path">
-                  <el-icon><component :is="t.icon" /></el-icon><span>{{ t.title }}</span>
-                </el-menu-item>
-              </el-sub-menu>
-            </template>
-          </el-sub-menu>
-        </template>
-      </el-menu>
-    </el-aside>
-    <el-container>
-      <el-header class="header">
-        <div class="hud-title">// {{ $route.meta.title || 'SYSTEM ONLINE' }}</div>
-        <div class="right">
-          <span class="dot on"></span> 引擎在线
-          <el-dropdown @command="onCmd">
-            <span class="user">{{ user }}<el-icon><ArrowDown /></el-icon></span>
-            <template #dropdown>
-              <el-dropdown-menu><el-dropdown-item command="logout">退出登录</el-dropdown-item></el-dropdown-menu>
-            </template>
-          </el-dropdown>
+            </el-sub-menu>
+          </template>
+        </el-menu>
+      </el-aside>
+
+      <el-container class="main-col">
+        <!-- 多标签页 -->
+        <div class="tabsbar">
+          <div v-for="t in tabs" :key="t.path" class="tab" :class="{ active: t.path === $route.path }"
+               @click="$router.push(t.path)">
+            <span class="tab-t">{{ t.title }}</span>
+            <el-icon v-if="t.path !== '/dashboard'" class="tab-x" :size="12" @click.stop="closeTab(t.path)"><Close /></el-icon>
+          </div>
         </div>
-      </el-header>
-      <el-main class="main">
-        <router-view v-slot="{ Component }">
-          <transition name="page-switch" mode="out-in">
-            <component :is="Component" :key="$route.path" />
-          </transition>
-        </router-view>
-      </el-main>
+        <!-- 面包屑 -->
+        <div class="crumbbar">
+          <el-breadcrumb separator="/">
+            <el-breadcrumb-item v-for="(c, i) in crumbs" :key="i" :to="i === crumbs.length - 1 ? undefined : crumbsTo[i]">{{ c }}</el-breadcrumb-item>
+          </el-breadcrumb>
+        </div>
+
+        <el-main class="main">
+          <router-view v-slot="{ Component }">
+            <transition name="page-switch" mode="out-in">
+              <component :is="Component" :key="$route.path" />
+            </transition>
+          </router-view>
+        </el-main>
+      </el-container>
     </el-container>
   </el-container>
 </template>
 
 <script setup>
-import { computed } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, computed, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
+
+const route = useRoute()
 const router = useRouter()
-const user = localStorage.getItem('nova_user') || 'operator'
+const user = localStorage.getItem('nova_user') || 'admin'
 const perms = computed(() => { try { return JSON.parse(localStorage.getItem('nova_perms') || '[]') } catch { return [] } })
 const isAdmin = localStorage.getItem('nova_admin') === '1'
 function has(p) { return isAdmin || perms.value.includes(p) }
+
+/* 菜单：分组与命名按目标 UI 设计稿；现有功能页归入对应分组 */
 const all = [
-  { path: '/dashboard', title: '作战仪表盘', perm: 'dashboard', icon: 'Odometer' },
-  { path: '/waf/app', title: '防护应用', perm: 'waf:app:list', icon: 'Grid' },
-  { path: '/waf/log', title: '日志管理', perm: 'waf:log:list', icon: 'Document' },
-  { path: '/waf/rule', title: '规则管理', perm: 'waf:rule:list', icon: 'Setting' },
-  { path: '/waf/cve-patch', title: 'CVE虚拟补丁', perm: 'waf:rule:list', icon: 'FirstAidKit' },
-  { path: '/waf/ioc', title: '威胁情报', perm: 'waf:ioc:list', icon: 'Warning' },
-  { path: '/waf/iplist', title: '黑白名单', perm: 'waf:iplist:list', icon: 'Lock' },
-  { path: '/waf/tamper', title: '网页防篡改', perm: 'waf:tamper:list', icon: 'DocumentChecked' },
-  { path: '/waf/trace', title: '溯源分析', perm: 'waf:trace:list', icon: 'Aim' },
-  { title: '通用设置', icon: 'Tools', children: [
+  { path: '/dashboard', title: '概览', perm: 'dashboard', icon: 'Odometer' },
+  { title: '站点规划', icon: 'Compass', children: [
     { path: '/common/deploy', title: '部署方式', perm: 'system:deploy:view', icon: 'Monitor' },
-    { path: '/common/ipgroup', title: 'IP 组', perm: 'waf:ipgroup:list', icon: 'Location' },
-    { path: '/common/accel', title: '硬件加速', perm: 'system:accel:list', icon: 'Cpu' },
-    { title: '防护策略', icon: 'Lock', children: [
-      { path: '/common/protect/api-policy', title: 'API防护策略', perm: 'waf:apipolicy:list', icon: 'Connection' },
-      { path: '/common/protect/api-assets', title: 'API资产与防护', perm: 'waf:apiasset:list', icon: 'DataLine' }
-    ] }
+    { path: '/common/ipgroup', title: 'IP组管理', perm: 'waf:ipgroup:list', icon: 'Location' }
   ] },
-  { path: '/system/user', title: '用户管理', perm: 'sys:user:list', icon: 'User' },
-  { path: '/system/log', title: '审计日志', perm: 'sys:log:list', icon: 'Tickets' },
-  { path: '/system/ops', title: '系统维护', perm: 'system:ops:view', icon: 'Refresh' },
-  { path: '/system/settings', title: '系统设置', perm: 'system:settings:list', icon: 'Setting' }
+  { title: '日志管理', icon: 'Document', children: [
+    { path: '/waf/log', title: '访问日志', perm: 'waf:log:list', icon: 'Tickets' }
+  ] },
+  { title: '站点管理', icon: 'Grid', children: [
+    { path: '/waf/app', title: '防护应用', perm: 'waf:app:list', icon: 'Grid' },
+    { path: '/waf/tamper', title: '网页防篡改', perm: 'waf:tamper:list', icon: 'DocumentChecked' },
+    { path: '/common/protect/api-assets', title: 'API资产与防护', perm: 'waf:apiasset:list', icon: 'DataLine' }
+  ] },
+  { title: '访问控制', icon: 'Lock', children: [
+    { path: '/common/protect/api-policy', title: 'API防护策略', perm: 'waf:apipolicy:list', icon: 'Connection' }
+  ] },
+  { title: '动态防护', icon: 'Aim', children: [
+    { path: '/waf/rule', title: '防护策略', perm: 'waf:rule:list', icon: 'Setting' },
+    { path: '/waf/ioc', title: '攻击防护', perm: 'waf:ioc:list', icon: 'Warning' },
+    { path: '/system/settings', title: 'CC防护', perm: 'system:settings:list', icon: 'Timer' },
+    { path: '/waf/cve-patch', title: '虚拟补丁', perm: 'waf:rule:list', icon: 'FirstAidKit' }
+  ] },
+  { title: '智能预报', icon: 'TrendCharts', children: [
+    { path: '/waf/trace', title: '溯源分析', perm: 'waf:trace:list', icon: 'Aim' }
+  ] },
+  { title: '访问统计', icon: 'DataAnalysis', children: [
+    { path: '/common/accel', title: '硬件加速', perm: 'system:accel:list', icon: 'Cpu' }
+  ] },
+  { title: '报表管理', icon: 'PieChart', children: [
+    { path: '/system/log', title: '审计报表', perm: 'sys:log:list', icon: 'Tickets' }
+  ] },
+  { title: '防护白名单', icon: 'CircleCheck', children: [
+    { path: '/waf/iplist', title: '黑白名单', perm: 'waf:iplist:list', icon: 'Lock' }
+  ] },
+  { title: '系统管理', icon: 'Tools', children: [
+    { path: '/system/user', title: '用户管理', perm: 'sys:user:list', icon: 'User' },
+    { path: '/system/ops', title: '系统维护', perm: 'system:ops:view', icon: 'Refresh' }
+  ] }
 ]
 // 目录节点按子项可见性过滤：无权限时整组隐藏
 function filterTree(items) {
@@ -93,30 +131,127 @@ function filterTree(items) {
   return out
 }
 const menus = computed(() => filterTree(all))
+
+// path -> { title, group }（用全量数据，面包屑不随权限抖动）
+const flat = {}
+for (const m of all) {
+  if (m.children) for (const s of m.children) flat[s.path] = { title: s.title, group: m.title }
+  else if (m.path) flat[m.path] = { title: m.title, group: '' }
+}
+const crumbs = computed(() => {
+  const f = flat[route.path]
+  if (!f) return [String(route.meta.title || '')]
+  return f.group ? [f.group, f.title] : [f.title]
+})
+const crumbsTo = computed(() => crumbs.value.map((_, i) => i === 0 ? undefined : route.path).filter(p => p))
+
+/* 多标签页：进入过的路由自动成 tab，可关闭；概览页固定 */
+const TAB_KEY = 'nova_tabs'
+function loadTabs() {
+  try {
+    const a = JSON.parse(localStorage.getItem(TAB_KEY) || '[]')
+    if (Array.isArray(a) && a.length && a.every(t => t && t.path && t.title)) return a
+  } catch { /* 忽略损坏数据 */ }
+  return [{ path: '/dashboard', title: '概览' }]
+}
+const tabs = ref(loadTabs())
+function persistTabs() {
+  try { localStorage.setItem(TAB_KEY, JSON.stringify(tabs.value.slice(0, 30))) } catch { /* 忽略 */ }
+}
+watch(() => route.path, p => {
+  if (!tabs.value.some(t => t.path === p)) {
+    const f = flat[p]
+    tabs.value.push({ path: p, title: f ? f.title : String(route.meta.title || p) })
+  }
+  persistTabs()
+}, { immediate: true })
+
+function closeTab(p) {
+  const i = tabs.value.findIndex(t => t.path === p)
+  if (i < 0) return
+  tabs.value.splice(i, 1)
+  persistTabs()
+  if (p === route.path) {
+    const next = tabs.value[Math.min(i, tabs.value.length - 1)]
+    if (next) router.push(next.path)
+  }
+}
+
 async function onCmd(c) {
-  if (c === 'logout') { await api.logout().catch(()=>{}); localStorage.clear(); router.replace('/login') }
+  if (c === 'logout') { await api.logout().catch(() => {}); localStorage.clear(); router.replace('/login') }
 }
 </script>
 
 <style scoped>
-.layout { height: 100vh; }
-.aside { margin: 10px; }
-.logo { font-size: 20px; font-weight: 700; padding: 18px 16px; letter-spacing: 1px; }
-.header { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); }
-.right { display: flex; align-items: center; gap: 16px; color: var(--muted); font-size: 13px; }
-.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 4px; }
-.dot.on { background: var(--green); box-shadow: 0 0 8px var(--green); }
-.user { color: var(--cyan); cursor: pointer; display: flex; align-items: center; gap: 4px; }
-.main { padding: 14px; overflow: auto; }
+.layout { height: 100vh; flex-direction: column; }
+
+/* ===== 顶栏 ===== */
+.topbar {
+  background: var(--dark);
+  display: flex; align-items: center;
+  padding: 0 16px; gap: 24px;
+  flex-shrink: 0;
+}
+.brand { color: #fff; font-size: 15px; font-weight: 600; letter-spacing: .5px; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.logo-ico { color: var(--cyan); font-size: 16px; }
+.top-menu { display: flex; gap: 4px; flex: 1; }
+.top-item { color: #b7c0d0; font-size: 13px; padding: 4px 14px; border-radius: 3px; cursor: pointer; transition: background-color .2s ease, color .2s ease; }
+.top-item:hover { color: #fff; background: rgba(255, 255, 255, .08); }
+.top-right { display: flex; align-items: center; gap: 18px; color: #b7c0d0; }
+.top-ico { cursor: pointer; display: flex; align-items: center; transition: color .2s ease; }
+.top-ico:hover { color: #fff; }
+.user { color: #d7deea; font-size: 13px; cursor: pointer; display: flex; align-items: center; gap: 5px; outline: none; }
+
+.body-row { height: calc(100vh - 48px); min-height: 0; }
+
+/* ===== 侧栏 ===== */
+.sidebar { background: var(--dark); overflow-y: auto; overflow-x: hidden; flex-shrink: 0;
+  /* 菜单展开由 EP 用 max-height 逐帧过渡驱动，contain:layout 把重排隔离在侧栏内 */
+  contain: layout;
+  --el-transition-duration: .2s;
+}
+.sidebar::-webkit-scrollbar { width: 4px; }
+.sidebar::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .18); }
+:deep(.el-menu) { background: transparent; }
+:deep(.el-menu-item), :deep(.el-sub-menu__title) { height: 42px; line-height: 42px; }
+:deep(.el-menu-item:hover), :deep(.el-sub-menu__title:hover) { background: rgba(255, 255, 255, .08) !important; }
+:deep(.el-menu-item.is-active) { background: var(--dark-active) !important; color: #fff !important; }
+:deep(.el-menu .el-menu) { background: rgba(0, 0, 0, .18); }
+
+/* 分组展开动画优化（保留上一轮的展开性能修复） */
+:deep(.el-collapse-transition-enter-active),
+:deep(.el-collapse-transition-leave-active) { transition-timing-function: cubic-bezier(.22, .68, 0, 1) !important; }
+:deep(.el-menu--inline) { contain: layout; transform: translateZ(0); }
+
+/* ===== 多标签页 ===== */
+.main-col { min-width: 0; }
+.tabsbar { background: #fff; border-bottom: 1px solid var(--line); display: flex; align-items: stretch; flex-shrink: 0; overflow-x: auto; }
+.tab { display: flex; align-items: center; gap: 6px; padding: 0 14px; height: 34px; font-size: 12px;
+  color: var(--text-soft); border-right: 1px solid var(--line); cursor: pointer; white-space: nowrap;
+  transition: background-color .18s ease, color .18s ease; user-select: none; }
+.tab:hover { background: #f5f7fa; }
+.tab.active { color: var(--cyan); }
+.tab-x { border-radius: 50%; padding: 1px; transition: background-color .15s ease, color .15s ease; }
+.tab-x:hover { background: #e4e7ed; color: var(--red); }
+
+/* ===== 面包屑 ===== */
+.crumbbar { background: #fff; border-bottom: 1px solid var(--line); padding: 9px 16px; flex-shrink: 0; }
+.crumbbar :deep(.el-breadcrumb__inner) { font-size: 13px; color: var(--text-soft); }
+.crumbbar :deep(.el-breadcrumb__item:last-child .el-breadcrumb__inner) { color: var(--cyan); font-weight: 600; }
+
+/* ===== 内容区 ===== */
+.main { padding: 12px; background: var(--bg); overflow: auto; }
 
 /* 页面切换动效：淡入 + 轻微上浮/缩放，避免生硬跳变 */
-.page-switch-enter-active { transition: opacity .28s ease, transform .28s cubic-bezier(.22,.68,0,1); }
+.page-switch-enter-active { transition: opacity .28s ease, transform .28s cubic-bezier(.22, .68, 0, 1); }
 .page-switch-leave-active { transition: opacity .16s ease, transform .16s ease; }
 .page-switch-enter-from { opacity: 0; transform: translateY(14px) scale(.985); }
 .page-switch-leave-to { opacity: 0; transform: translateY(-8px) scale(.995); }
 
-/* 侧边菜单项动效 */
-:deep(.el-menu-item) { transition: background-color .22s ease, padding-left .22s ease, color .22s ease; }
-:deep(.el-menu-item:hover) { padding-left: 26px; }
-:deep(.el-sub-menu__title) { transition: background-color .22s ease, color .22s ease; }
+@media (prefers-reduced-motion: reduce) {
+  :deep(.el-collapse-transition-enter-active),
+  :deep(.el-collapse-transition-leave-active) { transition-duration: .01ms !important; }
+  .page-switch-enter-active, .page-switch-leave-active { transition: none; }
+  .tab, .top-item { transition: none; }
+}
 </style>

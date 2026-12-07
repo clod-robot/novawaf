@@ -410,25 +410,25 @@ onMounted(load)
 .t { font-size: 15px; font-weight: 600; color: var(--cyan); letter-spacing: 1px; }
 .modes { display: flex; flex-direction: column; gap: 12px; width: 100%; }
 .mode-item { padding: 10px 14px; border: 1px solid var(--line); border-radius: 6px; }
-.m-name { font-weight: 600; color: #d6ecff; }
+.m-name { font-weight: 600; color: #303133; }
 .rec { margin-left: 8px; }
 .m-desc { margin: 4px 0 0 26px; font-size: 12px; color: var(--muted); line-height: 1.6; }
 .ops { margin-top: 14px; display: flex; align-items: center; gap: 12px; }
 .hint { font-size: 12px; color: var(--muted); }
-.why { margin-top: 16px; background: rgba(0, 229, 255, .04); border: 1px solid var(--line); }
+.why { margin-top: 16px; background: rgba(43, 107, 255, .04); border: 1px solid var(--line); }
 .why-list { margin: 6px 0 0; padding-left: 18px; line-height: 1.9; font-size: 13px; }
 .why-list b { color: var(--cyan); }
 .rv-tip { margin-top: 12px; font-size: 12px; color: var(--muted); line-height: 1.8; }
 .mimic-form { display: flex; flex-direction: column; gap: 12px; }
 .mimic-form .row { display: flex; align-items: center; gap: 12px; }
-.mimic-form .label { width: 84px; font-size: 13px; color: #d6ecff; font-weight: 600; }
+.mimic-form .label { width: 84px; font-size: 13px; color: #303133; font-weight: 600; }
 .persona-tag { margin-right: 8px; }
 .persona-view { margin-top: 14px; }
 .rl-table { width: 100%; }
-.rl-cls { color: #d6ecff; }
+.rl-cls { color: #303133; }
 .rl-suggest { color: var(--cyan); font-weight: 600; }
 .rl-warn { color: #ffb020; font-weight: 600; }
 .rl-stage { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
-.rl-stage .label, .rl-presets .label { font-size: 13px; color: #d6ecff; font-weight: 600; }
+.rl-stage .label, .rl-presets .label { font-size: 13px; color: #303133; font-weight: 600; }
 .rl-presets { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
 </style>

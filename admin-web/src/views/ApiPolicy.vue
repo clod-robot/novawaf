@@ -289,18 +289,18 @@ async function doImport() {
 .filter-bar {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   margin-bottom: 10px; padding: 8px 10px;
-  border: 1px solid rgba(0, 229, 255, 0.18);
-  border-radius: 6px; background: rgba(0, 229, 255, 0.04);
+  border: 1px solid rgba(43, 107, 255, 0.18);
+  border-radius: 6px; background: rgba(43, 107, 255, 0.04);
   transition: box-shadow .25s ease;
 }
-.filter-bar:hover { box-shadow: 0 0 12px rgba(0, 229, 255, 0.15); }
+.filter-bar:hover { box-shadow: 0 0 12px rgba(43, 107, 255, 0.15); }
 .f-inp { width: 140px; }
 .f-sel { width: 140px; }
 .f-sel-sm { width: 96px; }
 .f-count { font-size: 12px; color: var(--muted, #889); }
-.f-count b { color: #7fe7ff; }
+.f-count b { color: #2b6bff; }
 .num { font-variant-numeric: tabular-nums; font-weight: 600; }
-.num.hit { color: #7fe7ff; }
+.num.hit { color: #2b6bff; }
 .num.blk { color: #ff6b81; }
 .num.pass { color: #5fe6a8; }
 .imp-actions { display: flex; align-items: center; }

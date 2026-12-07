@@ -149,8 +149,8 @@ onBeforeUnmount(closeStream)
 .tabs { display: flex; gap: 2px; }
 .tab { padding: 8px 22px; cursor: pointer; font-size: 14px; color: #8aa; border: 1px solid #1e3a3a;
   background: rgba(10,22,26,.6); clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%); }
-.tab.on { color: #4af3ff; background: rgba(0,229,255,.12); border-color: #2bd4e0; font-weight: 600;
-  text-shadow: 0 0 8px rgba(0,229,255,.6); }
+.tab.on { color: #4af3ff; background: rgba(43,107,255,.12); border-color: #2bd4e0; font-weight: 600;
+  text-shadow: 0 0 8px rgba(43,107,255,.6); }
 .ops { display: flex; align-items: center; gap: 10px; }
 .filterbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .live { font-size: 12px; color: #566; } .live.on { color: #4af3ff; text-shadow: 0 0 6px #4af3ff; }

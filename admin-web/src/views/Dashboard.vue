@@ -163,7 +163,7 @@ const statusEl = ref(), browserEl = ref(), osEl = ref()
 let charts = []
 
 const kpis = computed(() => [
-  { label: '请求次数', val: d.value.traffic?.req ?? 0, color: '#00e5ff', icon: 'Connection' },
+  { label: '请求次数', val: d.value.traffic?.req ?? 0, color: '#2b6bff', icon: 'Connection' },
   { label: '访问次数 PV', val: d.value.traffic?.pv ?? 0, color: '#36cfc9', icon: 'View' },
   { label: '独立访客 UV', val: d.value.traffic?.uv ?? 0, color: '#40a9ff', icon: 'User' },
   { label: '独立 IP', val: d.value.traffic?.ip ?? 0, color: '#b37feb', icon: 'Monitor' },
@@ -198,9 +198,9 @@ function fmt(ts) { if (!ts) return ''; const d2 = new Date(ts * 1000); return d2
 function tagType(a) { return a === 'block' ? 'danger' : (a === 'pass' ? 'success' : 'warning') }
 
 function baseGrid() { return { left: 44, right: 16, top: 24, bottom: 28 } }
-function axisStyle() { return { axisLabel: { color: '#6f8bb0' }, axisLine: { lineStyle: { color: '#2a4a6a' } }, splitLine: { lineStyle: { color: 'rgba(0,229,255,0.08)' } } } }
+function axisStyle() { return { axisLabel: { color: '#6f8bb0' }, axisLine: { lineStyle: { color: '#dcdfe6' } }, splitLine: { lineStyle: { color: 'rgba(43,107,255,0.08)' } } } }
 // 图表悬浮提示统一深色：避免默认白底浅字在暗色主题下看不清
-function darkTip(extra) { return { backgroundColor: 'rgba(14,25,41,0.95)', borderColor: 'rgba(0,229,255,0.4)', borderWidth: 1, textStyle: { color: '#e8f4ff', fontSize: 12 }, ...extra } }
+function darkTip(extra) { return { backgroundColor: 'rgba(255,255,255,0.95)', borderColor: 'rgba(43,107,255,0.4)', borderWidth: 1, textStyle: { color: '#303133', fontSize: 12 }, ...extra } }
 
 // ===== 攻击拦截趋势：以本机系统当前分钟为锚，固定展示最近10个分钟桶，每分钟自动往后滚 =====
 const trendWin = ref([])   // [{t, count}]，t 为分钟起始秒
@@ -212,8 +212,8 @@ function updateTrendChart() {
   trendChart.setOption({ grid: baseGrid(), tooltip: darkTip({ trigger: 'axis' }),
     xAxis: { type: 'category', data: xs, ...axisStyle() },
     yAxis: { type: 'value', ...axisStyle() },
-    series: [{ type: 'line', smooth: true, data: ys, symbol: 'none', lineStyle: { color: '#00e5ff', width: 2 },
-      areaStyle: { color: new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:'rgba(0,229,255,0.45)'},{offset:1,color:'rgba(0,229,255,0)'}]) } }] })
+    series: [{ type: 'line', smooth: true, data: ys, symbol: 'none', lineStyle: { color: '#2b6bff', width: 2 },
+      areaStyle: { color: new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:'rgba(43,107,255,0.45)'},{offset:1,color:'rgba(43,107,255,0)'}]) } }] })
 }
 function rollTrend() {
   // 分钟跨界时窗口后滚：丢弃最老分钟，末尾补当前分钟(0)
@@ -242,9 +242,9 @@ function drawTrend() {
 }
 function drawDonut(el, data, colors) {
   const c = echarts.init(el.value); charts.push(c)
-  c.setOption({ tooltip: darkTip({ trigger: 'item' }), legend: { textStyle: { color: '#9fc4e8' }, bottom: 0, type: 'scroll' },
+  c.setOption({ tooltip: darkTip({ trigger: 'item' }), legend: { textStyle: { color: '#606266' }, bottom: 0, type: 'scroll' },
     series: [{ type: 'pie', radius: ['42%', '68%'], center: ['50%', '44%'], data,
-      label: { color: '#cfe9ff', fontSize: 11 }, itemStyle: { borderColor: '#070b12', borderWidth: 2 }, color: colors }] })
+      label: { color: '#303133', fontSize: 11 }, itemStyle: { borderColor: '#ffffff', borderWidth: 2 }, color: colors }] })
   return c
 }
 function drawQps() {
@@ -257,12 +257,12 @@ function drawQps() {
     yAxis: { show: false, type: 'value', min: 0 },
     tooltip: darkTip({ trigger: 'axis', formatter: p => 'QPS ' + fmtBig(p[0].data) }),
     series: [{ type: 'line', data, smooth: 0.6, symbol: 'none', sampling: 'lttb',
-      lineStyle: { color: '#00e5ff', width: 2, shadowColor: 'rgba(0,229,255,0.8)', shadowBlur: 8 },
+      lineStyle: { color: '#2b6bff', width: 2, shadowColor: 'rgba(43,107,255,0.8)', shadowBlur: 8 },
       areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-        { offset: 0, color: 'rgba(0,229,255,0.55)' }, { offset: 0.7, color: 'rgba(0,229,255,0.10)' },
-        { offset: 1, color: 'rgba(0,229,255,0)' }]) },
+        { offset: 0, color: 'rgba(43,107,255,0.55)' }, { offset: 0.7, color: 'rgba(43,107,255,0.10)' },
+        { offset: 1, color: 'rgba(43,107,255,0)' }]) },
       markPoint: { symbol: 'circle', symbolSize: 7, label: { show: false },
-        itemStyle: { color: '#00ff9d', shadowColor: '#00ff9d', shadowBlur: 10 },
+        itemStyle: { color: '#00b578', shadowColor: '#00b578', shadowBlur: 10 },
         data: [{ coord: [data.length - 1, data[data.length - 1]] }] } }] })
 }
 
@@ -275,11 +275,11 @@ async function load() {
 }
 function redraw() {
   drawTrend()
-  drawDonut(catEl, objToList(d.value.byCategory), ['#00e5ff','#ff4d6d','#ffb020','#00ff9d','b37feb','#ff7a45','#36cfc9','#40a9ff'])
-  drawDonut(actEl, objToList(d.value.byAction), ['#ff4d6d','#00ff9d','#ffb020','#00e5ff'])
-  drawDonut(statusEl, arr2(d.value.byStatus), ['#00e5ff','#ffb020','#ff4d6d','#00ff9d','#b37feb','#ff7a45'])
-  drawDonut(browserEl, arr2(d.value.byBrowser), ['#40a9ff','#00e5ff','#b37feb','#00ff9d','#ffb020','#ff4d6d','#36cfc9'])
-  drawDonut(osEl, arr2(d.value.byOs), ['#00e5ff','#36cfc9','#40a9ff','#b37feb','#ffb020','#ff7a45'])
+  drawDonut(catEl, objToList(d.value.byCategory), ['#2b6bff','#ff4d6d','#ffb020','#00b578','b37feb','#ff7a45','#36cfc9','#40a9ff'])
+  drawDonut(actEl, objToList(d.value.byAction), ['#ff4d6d','#00b578','#ffb020','#2b6bff'])
+  drawDonut(statusEl, arr2(d.value.byStatus), ['#2b6bff','#ffb020','#ff4d6d','#00b578','#b37feb','#ff7a45'])
+  drawDonut(browserEl, arr2(d.value.byBrowser), ['#40a9ff','#2b6bff','#b37feb','#00b578','#ffb020','#ff4d6d','#36cfc9'])
+  drawDonut(osEl, arr2(d.value.byOs), ['#2b6bff','#36cfc9','#40a9ff','#b37feb','#ffb020','#ff7a45'])
   drawQps()
 }
 function next() { return new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))) }
@@ -334,25 +334,25 @@ window.addEventListener('resize', () => { charts.forEach(c => c.resize()); if (t
 .rank { display: flex; flex-direction: column; gap: 9px; margin-top: 8px; }
 .rank-row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .rk { width: 18px; text-align: center; font-weight: 700; color: var(--muted); }
-.rk1 { color: #ff4d6d; } .rk2 { color: #ffb020; } .rk3 { color: #00e5ff; }
-.rname { width: 130px; color: #cfe9ff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rbar { flex: 1; height: 8px; background: rgba(0,229,255,0.1); border-radius: 4px; overflow: hidden; }
-.rfill { height: 100%; background: linear-gradient(90deg, #00e5ff, #00ff9d); border-radius: 4px; }
-.rfill.rule { background: linear-gradient(90deg, #b37feb, #00e5ff); }
+.rk1 { color: #ff4d6d; } .rk2 { color: #ffb020; } .rk3 { color: #2b6bff; }
+.rname { width: 130px; color: #303133; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rbar { flex: 1; height: 8px; background: rgba(43,107,255,0.1); border-radius: 4px; overflow: hidden; }
+.rfill { height: 100%; background: linear-gradient(90deg, #2b6bff, #00b578); border-radius: 4px; }
+.rfill.rule { background: linear-gradient(90deg, #b37feb, #2b6bff); }
 .rfill.geo { background: linear-gradient(90deg, #ffb020, #ff7a45); }
 .rfill.ref { background: linear-gradient(90deg, #40a9ff, #b37feb); }
-.rfill.host { background: linear-gradient(90deg, #00ff9d, #00e5ff); }
+.rfill.host { background: linear-gradient(90deg, #00b578, #2b6bff); }
 .rfill.page { background: linear-gradient(90deg, #ff4d6d, #ffb020); }
 .rname.wide { width: 160px; }
 .rname.page { width: 160px; font-family: monospace; }
 .rval { width: 34px; text-align: right; color: var(--cyan); font-weight: 700; }
 .tip-ic { font-size: 12px; color: var(--muted); margin-left: 4px; vertical-align: -1px; cursor: help; }
 .live .feed { max-height: 250px; overflow: auto; margin-top: 6px; }
-.feed-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px dashed rgba(0,229,255,0.12); font-size: 12px; }
+.feed-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px dashed rgba(43,107,255,0.12); font-size: 12px; }
 .fcat { color: #ffb020; width: 90px; }
-.fip { color: #cfe9ff; width: 130px; font-family: monospace; }
-.frule { color: #00ff9d; width: 80px; }
-.fmatch { flex: 1; color: #9fc4e8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fip { color: #303133; width: 130px; font-family: monospace; }
+.frule { color: #00b578; width: 80px; }
+.fmatch { flex: 1; color: #606266; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ftime { color: var(--muted); }
 .empty { color: var(--muted); text-align: center; padding: 30px 0; font-size: 12px; }
 </style>

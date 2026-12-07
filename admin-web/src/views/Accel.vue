@@ -253,14 +253,14 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
 .p { padding: 16px; }
 .bar { display: flex; align-items: center; margin-bottom: 12px; }
 .meta { margin-top: 8px; }
-.flags { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; color: var(--cyan, #00e5ff); }
+.flags { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; color: var(--cyan, #2b6bff); }
 .tbl { margin-top: 8px; }
 .formbox { margin-top: 8px; padding: 14px 14px 0; border: 1px solid var(--line, #1f3a52); border-radius: 6px; }
 .hint { margin-left: 10px; color: var(--muted, #8aa6c4); font-size: 12px; }
 .warn { margin-left: 10px; color: var(--el-color-warning, #e6a23c); font-size: 12px; }
 .tiles { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-top: 10px; }
-.tile { border: 1px solid var(--line, #1f3a52); border-radius: 6px; padding: 12px; text-align: center; background: rgba(0, 229, 255, 0.04); }
-.t-num { font-size: 20px; font-weight: 700; color: var(--cyan, #00e5ff); font-variant-numeric: tabular-nums; }
+.tile { border: 1px solid var(--line, #1f3a52); border-radius: 6px; padding: 12px; text-align: center; background: rgba(43, 107, 255, 0.04); }
+.t-num { font-size: 20px; font-weight: 700; color: var(--cyan, #2b6bff); font-variant-numeric: tabular-nums; }
 .t-lab { margin-top: 4px; font-size: 12px; color: var(--muted, #8aa6c4); }
 .tile.ok .t-num { color: var(--green, #2ecc71); }
 .footnote { margin-top: 14px; color: var(--muted, #8aa6c4); font-size: 12px; line-height: 1.7; }

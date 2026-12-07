@@ -138,7 +138,7 @@
           <template #cell-ruleId="{ row }"><span class="mono">{{ row.ruleId }}</span></template>
           <template #cell-count="{ row }">{{ fmtBig(row.count) }}</template>
           <template #cell-ratio="{ row }">
-            <el-progress :percentage="Math.round(row.count * 100 / detail.count)" :stroke-width="8" color="#00e5ff" />
+            <el-progress :percentage="Math.round(row.count * 100 / detail.count)" :stroke-width="8" color="#2b6bff" />
           </template>
         </DataTable>
 
@@ -405,12 +405,12 @@ onMounted(() => {
 .api-summary { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
 .sum-chip {
   font-size: 12px; padding: 3px 10px; border-radius: 12px; cursor: pointer;
-  border: 1px solid rgba(0, 229, 255, .25); background: rgba(0, 229, 255, .06);
-  color: #bfe9ff; transition: all .2s ease;
+  border: 1px solid rgba(43, 107, 255, .25); background: rgba(43, 107, 255, .06);
+  color: #303133; transition: all .2s ease;
 }
-.sum-chip:hover { transform: translateY(-1px); box-shadow: 0 2px 10px rgba(0, 229, 255, .25); }
-.sum-chip.active { border-color: #00e5ff; background: rgba(0, 229, 255, .18); color: #eaffff; }
-.sum-chip b { margin-left: 4px; color: #7fe7ff; font-variant-numeric: tabular-nums; }
+.sum-chip:hover { transform: translateY(-1px); box-shadow: 0 2px 10px rgba(43, 107, 255, .25); }
+.sum-chip.active { border-color: #2b6bff; background: rgba(43, 107, 255, .18); color: #2b6bff; }
+.sum-chip b { margin-left: 4px; color: #2b6bff; font-variant-numeric: tabular-nums; }
 .bar { display: flex; align-items: center; margin-bottom: 12px; }
 .hud-inline { font-size: 13px; color: var(--cyan); letter-spacing: 1px; }
 .tbl { margin-top: 6px; }
@@ -418,10 +418,10 @@ onMounted(() => {
 .risk { display: flex; align-items: center; gap: 8px; }
 .score { font-weight: 700; font-size: 13px; min-width: 28px; text-align: right; }
 .tag { margin: 2px 4px 2px 0; }
-.ts { font-size: 12px; color: #9fc4e8; line-height: 1.6; }
+.ts { font-size: 12px; color: #606266; line-height: 1.6; }
 .chain .arrow { color: var(--muted); margin: 0 3px; }
 .stage { font-size: 12px; padding: 1px 8px; border-radius: 3px; border: 1px solid; white-space: nowrap; }
-.st-recon { color: #9fc4e8; border-color: #4a6b8a; background: rgba(74, 107, 138, .15); }
+.st-recon { color: #606266; border-color: #4a6b8a; background: rgba(74, 107, 138, .15); }
 .st-exploit { color: #e6a23c; border-color: rgba(230, 162, 60, .5); background: rgba(230, 162, 60, .12); }
 .st-intrusion { color: #f56c6c; border-color: rgba(245, 108, 108, .5); background: rgba(245, 108, 108, .12); }
 .st-impact { color: #ff4d4f; border-color: #ff4d4f; background: rgba(255, 77, 79, .18); font-weight: 700; }
@@ -430,19 +430,19 @@ onMounted(() => {
 .drawer-body { padding: 0 4px 20px; }
 .pwd-block { margin-top: 14px; }
 .pwd-label { font-size: 12px; color: var(--muted); margin: 14px 0 6px; letter-spacing: 1px; }
-.pwd-files { font-size: 12px; line-height: 1.9; color: #cfe9ff; }
+.pwd-files { font-size: 12px; line-height: 1.9; color: #303133; }
 .pwd-row { display: flex; gap: 10px; align-items: center; }
 .pwd-input { flex: 1; }
 .pwd-input :deep(.el-input__inner) { font-family: monospace; letter-spacing: 1px; }
 .pwd-note { margin-top: 14px; font-size: 12px; color: var(--muted); line-height: 1.8; }
 .muted { color: var(--muted); }
 .num { font-variant-numeric: tabular-nums; font-weight: 600; }
-.num.hit { color: #7fe7ff; }
+.num.hit { color: #2b6bff; }
 .num.blk { color: #ff6b81; }
 .num.chal { color: #e6a23c; }
 .headline { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 .meta { margin-bottom: 4px; }
 .steps { margin-top: 12px; }
-.steps :deep(.el-step__title) { font-size: 13px; color: #cfe8ff; }
+.steps :deep(.el-step__title) { font-size: 13px; color: #303133; }
 .steps :deep(.el-step__description) { font-size: 11px; color: var(--muted); }
 </style>

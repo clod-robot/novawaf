@@ -756,31 +756,31 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
 .stat-row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
 .stat {
   flex: 1; min-width: 132px; padding: 10px 12px; border-radius: 6px;
-  border: 1px solid rgba(0, 229, 255, .18); background: rgba(0, 229, 255, .04);
+  border: 1px solid rgba(43, 107, 255, .18); background: rgba(43, 107, 255, .04);
 }
 .stat .k { display: block; font-size: 12px; color: var(--muted, #889); }
-.stat .v { display: block; font-size: 22px; line-height: 1.4; color: #7fe7ff; font-variant-numeric: tabular-nums; }
+.stat .v { display: block; font-size: 22px; line-height: 1.4; color: #2b6bff; font-variant-numeric: tabular-nums; }
 .stat.warn .v { color: #ffb454; }
 .stat.bad .v { color: #ff6b81; }
 .stat.ok .v { color: #5fe6a8; }
 .filter-bar {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   margin-bottom: 10px; padding: 8px 10px;
-  border: 1px solid rgba(0, 229, 255, .18); border-radius: 6px; background: rgba(0, 229, 255, .04);
+  border: 1px solid rgba(43, 107, 255, .18); border-radius: 6px; background: rgba(43, 107, 255, .04);
 }
 .f-inp { width: 150px; }
 .f-inp-lg { width: 230px; }
 .f-sel { width: 150px; }
 .f-sel-sm { width: 96px; }
 .f-count { font-size: 12px; color: var(--muted, #889); }
-.f-count b { color: #7fe7ff; }
-.num { font-variant-numeric: tabular-nums; font-weight: 600; color: #7fe7ff; }
+.f-count b { color: #2b6bff; }
+.num { font-variant-numeric: tabular-nums; font-weight: 600; color: #2b6bff; }
 .num.bad { color: #ff6b81; }
 .ok { color: #5fe6a8; }
 .bad { color: #ff6b81; }
 .muted { color: var(--muted, #889); }
 .hint { margin-left: 8px; font-size: 12px; color: var(--muted, #889); }
-.sub-title { margin: 16px 0 10px; font-weight: 600; color: #7fe7ff; }
+.sub-title { margin: 16px 0 10px; font-weight: 600; color: #2b6bff; }
 .cfg-form { max-height: 420px; overflow: auto; padding-right: 6px; }
 .cfg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 0 12px; }
 .cfg-actions { margin-top: 6px; }

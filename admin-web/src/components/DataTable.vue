@@ -131,8 +131,8 @@ function onSort({ prop, order }) { sortProp.value = prop; sortOrder.value = orde
 .col-hdr { display: flex; flex-direction: column; gap: 2px; align-items: stretch; }
 .col-label { line-height: 1.2; }
 .col-search { width: 100%; }
-.col-search :deep(.el-input__wrapper) { padding: 0 6px; background: rgba(0,229,255,0.06); box-shadow: 0 0 0 1px rgba(0,229,255,0.2) inset; }
-.col-search :deep(.el-input__inner) { height: 22px; font-size: 11px; color: #cfe9ff; }
+.col-search :deep(.el-input__wrapper) { padding: 0 6px; background: rgba(43,107,255,0.06); box-shadow: 0 0 0 1px rgba(43,107,255,0.2) inset; }
+.col-search :deep(.el-input__inner) { height: 22px; font-size: 11px; color: #303133; }
 .dt-pager { display: flex; justify-content: flex-end; margin-top: 8px; }
 .dt-pager :deep(.el-pagination) { --el-pagination-bg-color: transparent; }
 .empty { color: var(--muted, #889); }

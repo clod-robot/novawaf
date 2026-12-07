@@ -140,15 +140,15 @@ onMounted(() => { loadEvents(); loadLogs(); loadStatus() })
 .p { padding: 16px; }
 .bar { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; }
 .pg { margin-top: 12px; }
-.mono { font-family: monospace; font-size: 12px; color: #9fc4e8; }
+.mono { font-family: monospace; font-size: 12px; color: #606266; }
 .tip { color: var(--muted); font-size: 12px; }
 .sys { display: flex; gap: 24px; }
 .form { flex: 1; }
 .status-box { width: 320px; padding: 16px; }
-.kv { display: flex; justify-content: space-between; padding: 6px 0; font-size: 13px; border-bottom: 1px dashed rgba(0,229,255,.12); }
+.kv { display: flex; justify-content: space-between; padding: 6px 0; font-size: 13px; border-bottom: 1px dashed rgba(43,107,255,.12); }
 .kv span { color: var(--muted); }
-.kv b { color: #cfe9ff; font-weight: 600; }
-.kv b.on { color: #00ff9d; } .kv b.off { color: var(--muted); }
+.kv b { color: #303133; font-weight: 600; }
+.kv b.on { color: #00b578; } .kv b.off { color: var(--muted); }
 .kv.err b { color: #ff7a45; max-width: 200px; text-align: right; word-break: break-all; }
-:deep(.log-tabs .el-tabs__item) { color: #9fc4e8; }
+:deep(.log-tabs .el-tabs__item) { color: #606266; }
 </style>

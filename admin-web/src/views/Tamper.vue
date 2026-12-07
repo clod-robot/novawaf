@@ -152,17 +152,17 @@ onMounted(loadAll)
 .p { padding: 16px; }
 .bar { display: flex; align-items: center; }
 .tiles { display: flex; gap: 12px; margin-top: 14px; flex-wrap: wrap; }
-.tile { flex: 1; min-width: 140px; background: rgba(0, 229, 255, .05); border: 1px solid var(--line); border-radius: 6px; padding: 12px 16px; }
+.tile { flex: 1; min-width: 140px; background: rgba(43, 107, 255, .05); border: 1px solid var(--line); border-radius: 6px; padding: 12px 16px; }
 .tile.danger { background: rgba(245, 108, 108, .08); border-color: rgba(245, 108, 108, .35); }
 .tile.ok { background: rgba(103, 194, 58, .07); border-color: rgba(103, 194, 58, .3); }
 .t-num { font-size: 22px; font-weight: 700; color: var(--cyan); font-family: 'Consolas', monospace; }
 .tile.danger .t-num { color: #f56c6c; }
 .tile.ok .t-num { color: #67c23a; }
 .t-lab { font-size: 12px; color: var(--muted); margin-top: 4px; }
-.formbox { background: rgba(0, 229, 255, .03); border: 1px solid var(--line); border-radius: 6px; padding: 14px 10px 0; margin-top: 10px; }
-.cfgform :deep(.el-form-item__label) { color: #9fc4e8; }
+.formbox { background: rgba(43, 107, 255, .03); border: 1px solid var(--line); border-radius: 6px; padding: 14px 10px 0; margin-top: 10px; }
+.cfgform :deep(.el-form-item__label) { color: #606266; }
 .hint { margin-left: 12px; font-size: 12px; color: var(--muted); }
 .tbl { margin-top: 10px; }
-.mono { font-family: 'Consolas', monospace; font-size: 12px; color: #9fc4e8; }
+.mono { font-family: 'Consolas', monospace; font-size: 12px; color: #606266; }
 .footnote { margin-top: 12px; font-size: 12px; color: var(--muted); line-height: 1.8; }
 </style>
