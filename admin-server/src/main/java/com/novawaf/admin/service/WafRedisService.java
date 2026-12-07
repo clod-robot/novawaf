@@ -371,12 +371,11 @@ public class WafRedisService {
     private Map<String, Long> traceCntByIp() {
         Map<String, Long> byIp = new HashMap<>();
         java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
-        for (java.time.LocalDate d : new java.time.LocalDate[]{today, today.minusDays(1)}) {
-            String day = d.toString().replace("-", "");
-            Map<Object, Object> cnt = redis.opsForHash().entries("novawaf:trace:cnt:" + day);
-            for (Map.Entry<Object, Object> en : cnt.entrySet())
-                byIp.merge(String.valueOf(en.getKey()), toLong(en.getValue()), Long::sum);
-        }
+        // 当日口径：只读今天的分桶，跨天自然清零
+        String day = today.toString().replace("-", "");
+        Map<Object, Object> cnt = redis.opsForHash().entries("novawaf:trace:cnt:" + day);
+        for (Map.Entry<Object, Object> en : cnt.entrySet())
+            byIp.merge(String.valueOf(en.getKey()), toLong(en.getValue()), Long::sum);
         return byIp;
     }
 
@@ -394,27 +393,41 @@ public class WafRedisService {
         }
     }
 
-    /** 仪表盘聚合: 真实对接流量统计 + 攻击事件 */
+    /** 仪表盘聚合: 全部指标统一为"当日 00:00~24:00"口径 */
     @SuppressWarnings("unchecked")
     public Map<String, Object> dashboard() {
         Map<String, Object> out = new LinkedHashMap<>();
-        // 1) 流量统计(聚合所有 novawaf:traffic:stat:* )
+        final java.time.ZoneId zone = java.time.ZoneId.of("Asia/Shanghai");
+        final java.time.LocalDate today = java.time.LocalDate.now(zone);
+        final long dayStartSec = today.atStartOfDay(zone).toEpochSecond();   // 当日 0 点(秒)
+        final long dayStartMin = dayStartSec / 60;                            // 当日 0 点(分钟桶)
+        out.put("rangeStart", dayStartSec);
+        out.put("rangeEnd", dayStartSec + 86400);
+
+        // 1) 今日流量：聚合所有 novawaf:traffic:{appId} 的当日已完成分钟桶（stat 键只是进行中桶，跳过）
         long req = 0, pv = 0, blk = 0, a4 = 0, a5 = 0, qps = 0;
         Set<String> sess = new HashSet<>(), ips = new HashSet<>(), atk = new HashSet<>();
         try {
-            Set<String> keys = redis.keys("novawaf:traffic:stat:*");
+            Set<String> keys = redis.keys("novawaf:traffic:*");
             if (keys != null) for (String k : keys) {
-                Object o = getJson(k);
-                if (!(o instanceof Map)) continue;
-                Map<String, Object> m = (Map<String, Object>) o;
-                Object curO = m.get("cur");
-                if (curO instanceof Map) {
-                    Map<String, Object> cur = (Map<String, Object>) curO;
-                    req += toLong(cur.get("req")); pv += toLong(cur.get("pv"));
-                    blk += toLong(cur.get("blk")); a4 += toLong(cur.get("a4")); a5 += toLong(cur.get("a5"));
-                    qps = Math.max(qps, toLong(m.get("qps")));
-                    addAll(sess, cur.get("sess")); addAll(ips, cur.get("ip")); addAll(atk, cur.get("atk"));
+                if (k.contains(":stat:")) continue;   // 实时进行中桶单独取 qps
+                List<String> buckets = redis.opsForList().range(k, 0, -1);
+                if (buckets == null) continue;
+                for (String s : buckets) {
+                    Object bo = parse(s);
+                    if (!(bo instanceof Map)) continue;
+                    Map<String, Object> b = (Map<String, Object>) bo;
+                    if (toLong(b.get("t")) < dayStartMin) continue;   // 只算今日
+                    req += toLong(b.get("req")); pv += toLong(b.get("pv"));
+                    blk += toLong(b.get("blk")); a4 += toLong(b.get("a4")); a5 += toLong(b.get("a5"));
+                    addAll(sess, b.get("sess")); addAll(ips, b.get("ip")); addAll(atk, b.get("atk"));
                 }
+            }
+            // 实时 QPS 仍取 stat 键
+            Set<String> statKeys = redis.keys("novawaf:traffic:stat:*");
+            if (statKeys != null) for (String k : statKeys) {
+                Object o = getJson(k);
+                if (o instanceof Map) qps = Math.max(qps, toLong(((Map<String, Object>) o).get("qps")));
             }
         } catch (Exception ignore) {}
         Map<String, Object> traffic = new LinkedHashMap<>();
@@ -422,51 +435,52 @@ public class WafRedisService {
         traffic.put("ip", ips.size()); traffic.put("blk", blk); traffic.put("a4", a4);
         traffic.put("a5", a5); traffic.put("atk", atk.size()); traffic.put("qps", qps);
         out.put("traffic", traffic);
-        // QPS 采样序列(环形 120 点): 供实时 QPS 走势图, 页面刷新后立即可见历史曲线
+        // QPS 采样序列(环形 120 点): 供实时 QPS 走势图
         out.put("qpsSeries", sampleQpsRing(qps));
 
         // 2) 全局统计
         Object stats = getJson("novawaf:stats");
         out.put("stats", stats == null ? Map.of() : stats);
 
-        // 3) 基于 events 的聚合(趋势/类型/规则/动作)
-        List<Object> evs = events(500);
+        // 3) 事件聚合一律限定今日：扩大读取窗口后按 ts 过滤
+        List<Object> allEvs = events(5000);
+        List<Object> evs = new ArrayList<>();
         Map<String, Long> byCat = new HashMap<>(), byRule = new HashMap<>(), byAction = new HashMap<>();
         TreeMap<Long, Long> trend = new TreeMap<>();
-        for (Object e : evs) {
+        for (Object e : allEvs) {
             if (!(e instanceof Map)) continue;
             Map<String, Object> ev = (Map<String, Object>) e;
+            long ts = toLong(ev.get("ts"));
+            if (ts < dayStartSec) continue;          // 只保留今日事件
+            evs.add(ev);
             inc(byCat, str(ev.get("category")));
             inc(byRule, str(ev.get("ruleId")));
             inc(byAction, str(ev.get("action")));
-            long ts = toLong(ev.get("ts"));
-            if (ts > 0) inc(trend, (ts / 60) * 60); // 按分钟桶
+            inc(trend, (ts / 3600) * 3600);          // 今日按小时桶
         }
         out.put("byCategory", byCat);
         out.put("byRule", byRule);
         out.put("byAction", byAction);
-        // 攻击源 TOP 改读引擎按天分桶的真实累计(novawaf:trace:cnt:YYYYMMDD, HINCRBY 持久计数,
-        // 不封顶/不被高频源从明细窗口挤占): 修复 events 环形窗口被高频攻击源刷满后只剩单一 IP 的问题
+        // 攻击源 TOP：引擎按天分桶的持久计数，只读今天
         out.put("topIps", topN(traceCntByIp(), 10));
-        // 趋势转数组：固定展示最近10分钟，按分钟桶补零，避免只出现有事件的分钟点
+        // 趋势：固定当日 00:00~24:00 共 24 个小时点，缺省补零
         List<Map<String, Object>> trendArr = new ArrayList<>();
-        long curMin = (System.currentTimeMillis() / 1000 / 60) * 60;
-        for (int i = 9; i >= 0; i--) {
-            long t = curMin - i * 60L;
+        for (int i = 0; i < 24; i++) {
+            long t = dayStartSec + i * 3600L;
             Map<String, Object> p = new LinkedHashMap<>();
             p.put("t", t); p.put("count", trend.getOrDefault(t, 0L)); trendArr.add(p);
         }
         out.put("trend", trendArr);
         out.put("events", evs.size() > 30 ? evs.subList(0, 30) : evs);
 
-        // 4) 访问明细聚合(状态/国家/客户端/系统/受访域名/来源域名/受访页面)
-        out.putAll(accessAgg(3000));
+        // 4) 今日访问明细聚合(状态/国家/客户端/系统/受访域名/来源域名/受访页面)
+        out.putAll(accessAgg(20000, dayStartSec));
         return out;
     }
 
-    /** 聚合 novawaf:access 访问日志流 */
+    /** 聚合 novawaf:access 访问日志流；sinceSec>0 时只统计该时刻之后的记录（当日口径） */
     @SuppressWarnings("unchecked")
-    private Map<String, Object> accessAgg(int limit) {
+    private Map<String, Object> accessAgg(int limit, long sinceSec) {
         Map<String, Object> out = new LinkedHashMap<>();
         Map<String, Long> byStatus = new HashMap<>(), byCountry = new HashMap<>();
         Map<String, Long> byBrowser = new HashMap<>(), byOs = new HashMap<>();
@@ -479,6 +493,10 @@ public class WafRedisService {
                 Object o = parse(s);
                 if (!(o instanceof Map)) continue;
                 Map<String, Object> r = (Map<String, Object>) o;
+                // access 明细时间字段是 t（短键），兼容历史 ts
+                long rts = toLong(r.get("t"));
+                if (rts == 0) rts = toLong(r.get("ts"));
+                if (sinceSec > 0 && rts < sinceSec) continue;   // 只统计今日
                 total++;
                 String st = str(r.get("st"));
                 inc(byStatus, st.isEmpty() ? "0" : st);

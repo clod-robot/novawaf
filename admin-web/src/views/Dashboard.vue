@@ -25,7 +25,7 @@
     <!-- 主区 -->
     <div class="main-grid">
       <div class="mecha-panel span2">
-        <div class="hud-title">攻击拦截趋势 · TREND</div>
+        <div class="hud-title">攻击拦截趋势 · 今日 00:00-24:00</div>
         <div ref="trendEl" class="chart big"></div>
       </div>
       <div class="mecha-panel">
@@ -195,6 +195,7 @@ function pct(v, m) { return Math.round((v / m) * 100) }
 function pctv(a, b) { return b ? ((a / b) * 100).toFixed(1) : '0.0' }
 function short(s) { s = s || ''; return s.length > 28 ? s.slice(0, 28) + '…' : s }
 function fmt(ts) { if (!ts) return ''; const d2 = new Date(ts * 1000); return d2.toLocaleTimeString('zh-CN', { hour12: false }) }
+function fmtHour(ts) { if (!ts) return ''; const d2 = new Date(ts * 1000); return String(d2.getHours()).padStart(2, '0') + ':00' }
 function tagType(a) { return a === 'block' ? 'danger' : (a === 'pass' ? 'success' : 'warning') }
 
 function baseGrid() { return { left: 44, right: 16, top: 24, bottom: 28 } }
@@ -202,37 +203,28 @@ function axisStyle() { return { axisLabel: { color: '#6f8bb0' }, axisLine: { lin
 // 图表悬浮提示统一深色：避免默认白底浅字在暗色主题下看不清
 function darkTip(extra) { return { backgroundColor: 'rgba(255,255,255,0.95)', borderColor: 'rgba(43,107,255,0.4)', borderWidth: 1, textStyle: { color: '#303133', fontSize: 12 }, ...extra } }
 
-// ===== 攻击拦截趋势：以本机系统当前分钟为锚，固定展示最近10个分钟桶，每分钟自动往后滚 =====
-const trendWin = ref([])   // [{t, count}]，t 为分钟起始秒
+// ===== 攻击拦截趋势：固定展示当日 00:00~24:00 的 24 个小时桶（与后端统计口径一致） =====
+const trendWin = ref([])   // [{t, count}]，t 为小时起始秒
 let trendChart = null
-function curMin() { return Math.floor(Date.now() / 60000) * 60 }
 function updateTrendChart() {
   if (!trendChart) return
-  const xs = trendWin.value.map(p => fmt(p.t)), ys = trendWin.value.map(p => p.count)
+  const xs = trendWin.value.map(p => fmtHour(p.t)), ys = trendWin.value.map(p => p.count)
   trendChart.setOption({ grid: baseGrid(), tooltip: darkTip({ trigger: 'axis' }),
     xAxis: { type: 'category', data: xs, ...axisStyle() },
     yAxis: { type: 'value', ...axisStyle() },
     series: [{ type: 'line', smooth: true, data: ys, symbol: 'none', lineStyle: { color: '#2b6bff', width: 2 },
       areaStyle: { color: new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:'rgba(43,107,255,0.45)'},{offset:1,color:'rgba(43,107,255,0)'}]) } }] })
 }
-function rollTrend() {
-  // 分钟跨界时窗口后滚：丢弃最老分钟，末尾补当前分钟(0)
-  const end = curMin(), m = new Map(trendWin.value.map(p => [p.t, p.count])), win = []
-  for (let i = 9; i >= 0; i--) { const t = end - i * 60; win.push({ t, count: m.get(t) || 0 }) }
-  trendWin.value = win
-  updateTrendChart()
-}
+function rollTrend() { /* 当日 24 小时固定窗口，不再随时间滚动 */ }
 function syncTrend(serverTrend) {
-  // 快照对齐：窗口锚定本机当前分钟，服务器计数与本地累计取大(单调不减)
-  const sm = new Map((serverTrend || []).map(p => [p.t, p.count]))
-  const lm = new Map(trendWin.value.map(p => [p.t, p.count]))
-  const end = curMin(), win = []
-  for (let i = 9; i >= 0; i--) { const t = end - i * 60; win.push({ t, count: Math.max(sm.get(t) ?? 0, lm.get(t) ?? 0) }) }
-  trendWin.value = win
+  // 直接采用后端当日 24 个小时桶（含补零），保证与 KPI 同口径
+  const arr = Array.isArray(serverTrend) ? serverTrend : []
+  trendWin.value = arr.map(p => ({ t: p.t, count: Number(p.count) || 0 }))
   updateTrendChart()
 }
 function bumpTrend(ts) {
-  const t = Math.floor((ts || Date.now() / 1000) / 60) * 60
+  // SSE 实时事件：累加到所属小时桶
+  const t = Math.floor((ts || Date.now() / 1000) / 3600) * 3600
   const p = trendWin.value.find(x => x.t === t)
   if (p) { p.count++; updateTrendChart() }
 }
@@ -307,7 +299,7 @@ function openStream() {
   }
 }
 let ticker = null
-onMounted(() => { load(); openStream(); ticker = setInterval(rollTrend, 3000) })
+onMounted(() => { load(); openStream() })
 onBeforeUnmount(() => { if (ticker) clearInterval(ticker); if (reconn) clearTimeout(reconn); if (es) es.close(); charts.forEach(c => c.dispose()); if (trendChart) { trendChart.dispose(); trendChart = null } })
 window.addEventListener('resize', () => { charts.forEach(c => c.resize()); if (trendChart) trendChart.resize() })
 </script>
