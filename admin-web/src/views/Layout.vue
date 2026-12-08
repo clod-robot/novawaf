@@ -23,8 +23,7 @@
       <!-- 深色侧栏 -->
       <el-aside width="200px" class="sidebar">
         <el-menu ref="menuRef" :key="mode" :default-active="$route.path" router background-color="#1f2630" text-color="#b7c0d0"
-                 active-text-color="#ffffff" class="side-menu"
-                 @select="onSelect" @open="onGroupOpen" @close="onGroupClose">
+                 active-text-color="#ffffff" class="side-menu">
           <template v-for="m in menus" :key="m.path || m.title">
             <el-menu-item v-if="!m.children" :index="m.path">
               <el-icon><component :is="m.icon" /></el-icon><span>{{ m.title }}</span>
@@ -169,25 +168,11 @@ function filterTree(items) {
 }
 const menus = computed(() => filterTree(mode.value === 'config' ? confMenus : all))
 
-/* 分组收纳交互：默认全部折叠；选中子菜单后自动收起分组，内容区独立铺满 */
+/* 分组收纳：仅在首次进入时全部折叠；用户手动展开后保持展开，
+   切换路由/点击子菜单都不再收起（EP 的 default-active 会自动展开激活项所在分组，与预期一致） */
 const menuRef = ref(null)
-const openedGroups = ref([])
-function onGroupOpen(idx) { openedGroups.value = [...new Set([...openedGroups.value, idx])] }
-function onGroupClose(idx) { openedGroups.value = openedGroups.value.filter(i => i !== idx) }
-function onSelect() {
-  openedGroups.value.forEach(i => menuRef.value?.close(i))
-  openedGroups.value = []
-}
-/* EP 会因 default-active 自动展开激活项所在分组，这里强制始终收纳：
-   挂载与每次路由变化后收起所有分组，仅保留当前菜单项高亮 */
 const groupTitles = computed(() => menus.value.filter(m => m.children).map(m => m.title))
-function collapseAll() {
-  openedGroups.value = []
-  nextTick(() => groupTitles.value.forEach(t => menuRef.value?.close(t)))
-}
-onMounted(collapseAll)
-watch(() => route.path, collapseAll)
-watch(mode, collapseAll)
+onMounted(() => nextTick(() => groupTitles.value.forEach(t => menuRef.value?.close(t))))
 
 // path -> { title, group }（按当前模式取对应菜单树，面包屑不随权限抖动）
 const flat = computed(() => {
