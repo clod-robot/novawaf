@@ -408,11 +408,14 @@ onMounted(load)
 .panel { background: var(--panel); border: 1px solid var(--line); }
 .card-head { display: flex; align-items: center; justify-content: space-between; }
 .t { font-size: 15px; font-weight: 600; color: var(--cyan); letter-spacing: 1px; }
-.modes { display: flex; flex-direction: column; gap: 12px; width: 100%; }
-.mode-item { padding: 10px 14px; border: 1px solid var(--line); border-radius: 6px; }
+/* 三张模式卡片：一行三等分、等高 */
+.modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; width: 100%; align-items: stretch; }
+.mode-item { display: flex; flex-direction: column; min-width: 0; min-height: 108px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 6px; }
+.mode-item :deep(.el-radio) { height: auto; margin-right: 0; align-items: flex-start; }
+.mode-item :deep(.el-radio__label) { white-space: normal; line-height: 1.5; }
 .m-name { font-weight: 600; color: #303133; }
 .rec { margin-left: 8px; }
-.m-desc { margin: 4px 0 0 26px; font-size: 12px; color: var(--muted); line-height: 1.6; }
+.m-desc { margin: 8px 0 0 26px; font-size: 12px; color: var(--muted); line-height: 1.6; flex: 1; }
 .ops { margin-top: 14px; display: flex; align-items: center; gap: 12px; }
 .hint { font-size: 12px; color: var(--muted); }
 .why { margin-top: 16px; background: rgba(43, 107, 255, .04); border: 1px solid var(--line); }
