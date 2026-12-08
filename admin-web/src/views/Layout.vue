@@ -4,7 +4,7 @@
     <el-header class="topbar" height="48px">
       <div class="brand"><span class="logo-ico">◤</span>NovaWAF WEB应用防火墙</div>
       <div class="top-menu">
-        <span class="top-item">防护</span>
+        <span class="top-item" :class="{ on: mode === 'waf' }" @click="toggleWaf">防护</span>
         <span class="top-item" :class="{ on: mode === 'config' }" @click="toggleConf">配置</span>
       </div>
       <div class="top-right">
@@ -104,8 +104,8 @@ const all = [
     { path: '/system/settings', title: 'CC防护', perm: 'system:settings:list', icon: 'Timer' },
     { path: '/waf/cve-patch', title: '虚拟补丁', perm: 'waf:rule:list', icon: 'FirstAidKit' }
   ] },
-  { title: '智能封禁', icon: 'Ban', children: [
-    { path: '/waf/ban', title: 'IP封禁', icon: 'Ban' }
+  { title: '智能封禁', icon: 'CircleClose', children: [
+    { path: '/waf/ban', title: 'IP封禁', icon: 'CircleClose' }
   ] },
   { title: '访问统计', icon: 'TrendCharts', children: [
     { path: '/waf/statistics', title: '流量统计', icon: 'DataLine' }
@@ -132,7 +132,7 @@ const confMenus = [
     { path: '/common/ipgroup', title: 'IP组管理', perm: 'waf:ipgroup:list', icon: 'Location' }
   ] },
   { title: '系统配置', icon: 'Setting', children: [
-    { path: '/conf/network', title: '网络配置', icon: 'Connection' },
+    { path: '/conf/network', title: '网络配置', crumb: '系统管理', icon: 'Connection' },
     { path: '/conf/license', title: '授权管理', icon: 'Postcard' },
     { path: '/conf/version', title: '版本管理', icon: 'Upload' },
     { path: '/conf/time', title: '系统时间', icon: 'Clock' },
@@ -151,6 +151,9 @@ const confPaths = new Set(confMenus.flatMap(m => (m.children || []).map(s => s.p
 
 // 当前视图模式：处于配置类路由即为配置模式（侧栏显示系统配置菜单）
 const mode = computed(() => (confPaths.has(route.path) ? 'config' : 'waf'))
+// 记录最近一个防护模式页面，点「防护」时回到该页（无记录则回概览）
+const lastWafPath = ref('/dashboard')
+function toggleWaf() { if (mode.value !== 'waf') router.push(lastWafPath.value || '/dashboard') }
 function toggleConf() {
   router.push(mode.value === 'config' ? '/dashboard' : '/conf/network')
 }
@@ -172,13 +175,16 @@ const menus = computed(() => filterTree(mode.value === 'config' ? confMenus : al
    切换路由/点击子菜单都不再收起（EP 的 default-active 会自动展开激活项所在分组，与预期一致） */
 const menuRef = ref(null)
 const groupTitles = computed(() => menus.value.filter(m => m.children).map(m => m.title))
-onMounted(() => nextTick(() => groupTitles.value.forEach(t => menuRef.value?.close(t))))
+function collapseAll() { nextTick(() => groupTitles.value.forEach(t => menuRef.value?.close(t))) }
+onMounted(collapseAll)
+// 切换「防护 / 配置」模式时菜单树重挂载，同样回到全折叠初始态
+watch(mode, collapseAll)
 
 // path -> { title, group }（按当前模式取对应菜单树，面包屑不随权限抖动）
 const flat = computed(() => {
   const map = {}
   for (const m of (mode.value === 'config' ? confMenus : all)) {
-    if (m.children) for (const s of m.children) map[s.path] = { title: s.title, group: m.title }
+    if (m.children) for (const s of m.children) map[s.path] = { title: s.title, group: s.crumb || m.title }
     else if (m.path) map[m.path] = { title: m.title, group: '' }
   }
   return map
@@ -210,6 +216,7 @@ function persistTabs() {
   try { localStorage.setItem(TAB_KEY, JSON.stringify(tabs.value.slice(0, 30))) } catch { /* 忽略 */ }
 }
 watch(() => route.path, p => {
+  if (!confPaths.has(p)) lastWafPath.value = p
   if (!tabs.value.some(t => t.path === p)) {
     const f = flat.value[p]
     tabs.value.push({ path: p, title: f ? f.title : String(route.meta.title || p) })
