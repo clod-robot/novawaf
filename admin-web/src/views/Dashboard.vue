@@ -154,7 +154,7 @@
 <script setup>
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import * as echarts from 'echarts'
-import { api } from '../api'
+import { api, onSessionExpired, isSessionExpired } from '../api'
 import { fmtBig } from '../utils/format'
 
 const d = ref({ traffic: {}, byCategory: {}, topIps: [], trend: [], events: [], byAction: {}, byRule: {}, byStatus: [], byCountry: [], byBrowser: [], byOs: [], byHost: [], byReferer: [], topPages: [] })
@@ -277,31 +277,62 @@ function redraw() {
 function next() { return new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))) }
 
 // ===== SSE 实时推送：替代轮询，事件秒级到达，快照每 3s 全量刷新 =====
-let es = null, reconn = null
+let es = null, reconn = null, stopped = false
 function applySnapshot(snap) {
+  if (stopped) return
   if (snap && typeof snap === 'object') { d.value = snap; syncTrend(snap.trend); next().then(redraw) }
 }
 function applyEvent(ev) {
-  if (!ev || typeof ev !== 'object') return
+  if (stopped || !ev || typeof ev !== 'object') return
   const evs = Array.isArray(d.value.events) ? d.value.events.slice() : []
   evs.unshift(ev)
   d.value.events = evs.slice(0, 60)
   if (ev.action === 'block' && d.value.traffic) d.value.traffic.blk = (d.value.traffic.blk || 0) + 1
   bumpTrend(ev.ts)
 }
+let sseFailCount = 0
 function openStream() {
+  // 会话已失效 / 组件已卸载时，绝不建立新连接（过期后无限重连是卡死主因）
+  if (stopped || isSessionExpired()) return
   try { es = new EventSource(api.streamUrl()) } catch (e) { return }
+  es.onopen = () => { sseFailCount = 0 }
   es.addEventListener('snapshot', (e) => { try { applySnapshot(JSON.parse(e.data)) } catch {} })
   es.addEventListener('event', (e) => { try { applyEvent(JSON.parse(e.data)) } catch {} })
   es.onerror = () => {
     es && es.close()
-    reconn = setTimeout(openStream, 3000)   // 断线自动重连
+    es = null
+    if (stopped || isSessionExpired()) return   // 过期后停止重连
+    // SSE 的 401 不经过 axios 拦截器：连续失败时探活，让 401 逻辑接管跳转并停掉所有 SSE
+    if (++sseFailCount >= 2) { sseFailCount = 0; api.info().catch(() => {}) }
+    reconn = setTimeout(openStream, 3000)       // 仅正常断线才重连
   }
 }
+function stopStream() {
+  stopped = true
+  if (reconn) { clearTimeout(reconn); reconn = null }
+  if (es) { es.close(); es = null }
+}
+function onResize() {
+  charts.forEach(c => { if (!c.isDisposed()) c.resize() })
+  if (trendChart && !trendChart.isDisposed()) trendChart.resize()
+}
 let ticker = null
-onMounted(() => { load(); openStream() })
-onBeforeUnmount(() => { if (ticker) clearInterval(ticker); if (reconn) clearTimeout(reconn); if (es) es.close(); charts.forEach(c => c.dispose()); if (trendChart) { trendChart.dispose(); trendChart = null } })
-window.addEventListener('resize', () => { charts.forEach(c => c.resize()); if (trendChart) trendChart.resize() })
+let unregSession = null
+onMounted(() => {
+  stopped = false
+  load(); openStream()
+  window.addEventListener('resize', onResize)
+  // 会话过期时（可能并未走到本组件卸载）主动停止 SSE，避免后台无限重连
+  unregSession = onSessionExpired(stopStream)
+})
+onBeforeUnmount(() => {
+  stopStream()
+  if (ticker) clearInterval(ticker)
+  if (unregSession) { unregSession(); unregSession = null }
+  window.removeEventListener('resize', onResize)
+  charts.forEach(c => { if (!c.isDisposed()) c.dispose() })
+  if (trendChart) { if (!trendChart.isDisposed()) trendChart.dispose(); trendChart = null }
+})
 </script>
 
 <style scoped>

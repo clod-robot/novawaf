@@ -108,7 +108,7 @@
 <script setup>
 import { computed, onMounted, onBeforeUnmount, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api } from '../api'
+import { api, onSessionExpired } from '../api'
 import { fmtBig } from '../utils/format'
 import DataTable from '../components/DataTable.vue'
 
@@ -242,11 +242,14 @@ async function selfTest() {
   } catch (e) { /* 拦截器已提示 */ } finally { testing.value = false }
 }
 
+let unregSession = null
+function stopTimer() { if (timer) { clearInterval(timer); timer = null } }
 onMounted(() => {
   load(true)
   timer = setInterval(() => { if (autoRefresh.value) load(false) }, 4000)
+  unregSession = onSessionExpired(stopTimer)
 })
-onBeforeUnmount(() => { if (timer) clearInterval(timer) })
+onBeforeUnmount(() => { stopTimer(); if (unregSession) { unregSession(); unregSession = null } })
 </script>
 
 <style scoped>

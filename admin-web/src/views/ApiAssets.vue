@@ -432,7 +432,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api } from '../api'
+import { api, onSessionExpired } from '../api'
 import DataTable from '../components/DataTable.vue'
 
 const METHODS = ['ANY', 'GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']
@@ -737,17 +737,20 @@ async function clearTraces() {
 }
 
 /* ---------------- 生命周期 ---------------- */
-let timer = null
+let timer = null, unregSession = null
+function stopTimer() { if (timer) { clearInterval(timer); timer = null } }
 onMounted(async () => {
   try { apps.value = (await api.wafApps()) || [] } catch (e) { apps.value = [] }
-  await Promise.all([loadAssets(), loadInventory(), loadCfg(), loadRules(), loadTokens(), loadAg(), loadTraces()])
+  // 会话过期时 Promise.all 内的请求会被拒绝，吞掉避免未处理 rejection 刷屏
+  try { await Promise.all([loadAssets(), loadInventory(), loadCfg(), loadRules(), loadTokens(), loadAg(), loadTraces()]) } catch (e) { return }
   // 资产目录/轨迹为引擎异步产出，30s 静默刷新一次（不打断用户操作）
   timer = setInterval(() => {
     if (tab.value === 'dir') loadAssets()
     else if (tab.value === 'agentic') loadTraces()
   }, 30000)
+  unregSession = onSessionExpired(stopTimer)
 })
-onBeforeUnmount(() => { if (timer) clearInterval(timer) })
+onBeforeUnmount(() => { stopTimer(); if (unregSession) { unregSession(); unregSession = null } })
 </script>
 
 <style scoped>

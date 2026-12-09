@@ -236,8 +236,15 @@ function closeTab(p) {
 }
 
 async function onCmd(c) {
-  if (c === 'logout') { await api.logout().catch(() => {}); localStorage.clear(); router.replace('/login') }
-  else if (typeof c === 'string' && c.startsWith('/')) router.push(c)
+  if (c === 'logout') {
+    await api.logout().catch(() => {})
+    // 仅保留 UI 偏好（多标签页），清除全部鉴权态；重置会话锁
+    const tabs = localStorage.getItem('nova_tabs')
+    localStorage.clear()
+    if (tabs) localStorage.setItem('nova_tabs', tabs)
+    api.resetSession()
+    router.replace('/login').catch(() => {})
+  } else if (typeof c === 'string' && c.startsWith('/')) router.push(c)
 }
 </script>
 

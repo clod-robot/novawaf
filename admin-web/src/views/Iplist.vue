@@ -70,7 +70,7 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api } from '../api'
+import { api, onSessionExpired, isSessionExpired } from '../api'
 import DataTable from '../components/DataTable.vue'
 
 const type = ref('black')
@@ -128,19 +128,35 @@ async function clearAll() {
 
 // SSE 实时：名单变更推送 iplist → 自动刷新；事件推送也刷新命中数
 function toggleStream() { autoRefresh.value ? openStream() : closeStream() }
+let sseFailCount = 0
 function openStream() {
   closeStream()
+  if (isSessionExpired()) return   // 会话过期后不再建立连接
   try {
     es = new EventSource(api.streamUrl())
+    es.onopen = () => { sseFailCount = 0 }
     es.addEventListener('iplist', load)
     es.addEventListener('event', load)   // 命中计数变化也刷新
-    es.onerror = () => { /* EventSource 自带重连 */ }
+    es.onerror = () => {
+      // 原生 EventSource 会自动无限重连；过期后必须显式关闭并停止
+      if (isSessionExpired() || !autoRefresh.value) { closeStream(); return }
+      // 连续失败时探活，让 401 逻辑接管（SSE 自身 401 不经过 axios 拦截器）
+      if (++sseFailCount >= 2) { sseFailCount = 0; api.info().catch(() => {}) }
+    }
   } catch (e) { /* ignore */ }
 }
 function closeStream() { if (es) { es.close(); es = null } }
 
-onMounted(() => { load(); if (autoRefresh.value) openStream() })
-onBeforeUnmount(closeStream)
+let unregSession = null
+onMounted(() => {
+  load()
+  if (autoRefresh.value) openStream()
+  unregSession = onSessionExpired(closeStream)
+})
+onBeforeUnmount(() => {
+  closeStream()
+  if (unregSession) { unregSession(); unregSession = null }
+})
 </script>
 
 <style scoped>

@@ -16,23 +16,47 @@ http.interceptors.request.use((cfg) => {
   return cfg
 })
 
-// 401 全局锁：多个并发请求同时 401 时只弹一次提示、只跳一次登录
-let _401_lock = false
+// ===== 会话失效统一治理 =====
+// 一旦判定过期就锁定：不重复提示、不重复跳转；并通知所有页面停止轮询/SSE，
+// 避免过期后定时器与 EventSource 继续请求导致控制台刷屏、主线程卡死。
+let sessionExpired = false
+let redirectTimer = null
+const sessionListeners = new Set()
+
+/** 页面注册会话失效回调（用于清理自己的定时器/SSE），返回注销函数 */
+export function onSessionExpired(fn) {
+  sessionListeners.add(fn)
+  return () => sessionListeners.delete(fn)
+}
+export function isSessionExpired() { return sessionExpired }
+export function resetSession() {
+  sessionExpired = false
+  if (redirectTimer) { clearTimeout(redirectTimer); redirectTimer = null }
+}
+
 function handle401(msg) {
-  if (_401_lock) return Promise.reject(new Error('401 suppressed'))
-  _401_lock = true
+  if (sessionExpired) return Promise.reject(new Error('401 session expired'))
+  sessionExpired = true
   localStorage.removeItem('nova_authed')
+  // 立即通知各页面停掉轮询与 SSE 重连，再跳转
+  sessionListeners.forEach(fn => { try { fn() } catch { /* 忽略单个清理失败 */ } })
+  sessionListeners.clear()
   ElMessage.warning(msg || '登录已过期, 请重新登录')
-  setTimeout(() => {
-    _401_lock = false
-    router.replace('/login')
-  }, 600)
+  redirectTimer = setTimeout(() => {
+    redirectTimer = null
+    // 用 replace 且带标志，避免与路由守卫互相回踢造成死循环
+    if (router.currentRoute.value.path !== '/login') {
+      router.replace({ path: '/login', query: { expired: '1' } }).catch(() => {})
+    }
+  }, 400)
   return Promise.reject(new Error('401 redirect'))
 }
 
 http.interceptors.response.use(
   (resp) => {
     const body = resp.data
+    // 登录接口成功即视为新会话，清除过期锁（用 URL 判断，避免依赖业务字段）
+    if (String(resp.config?.url || '').includes('/auth/login')) resetSession()
     if (body && typeof body === 'object' && 'code' in body) {
       if (body.code === 200) return body.data
       if (body.code === 401) return handle401(body.msg)

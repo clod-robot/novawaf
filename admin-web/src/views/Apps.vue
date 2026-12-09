@@ -115,7 +115,7 @@
 import { computed, onMounted, onBeforeUnmount, reactive, ref } from 'vue'
 import { Search, Plus, Cpu, Delete, Edit } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api } from '../api'
+import { api, onSessionExpired } from '../api'
 
 const list = ref([])
 const kw = ref('')
@@ -189,9 +189,10 @@ async function remove(a) {
 async function load() {
   try { list.value = await api.wafApps() } catch (e) { list.value = [] }
 }
-let timer = null
-onMounted(() => { load(); timer = setInterval(load, 15000) })
-onBeforeUnmount(() => clearInterval(timer))
+let timer = null, unregSession = null
+function stopTimer() { if (timer) { clearInterval(timer); timer = null } }
+onMounted(() => { load(); timer = setInterval(load, 15000); unregSession = onSessionExpired(stopTimer) })
+onBeforeUnmount(() => { stopTimer(); if (unregSession) { unregSession(); unregSession = null } })
 </script>
 
 <style scoped>

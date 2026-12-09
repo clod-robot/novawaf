@@ -126,7 +126,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api } from '../api'
+import { api, onSessionExpired } from '../api'
 import DataTable from '../components/DataTable.vue'
 
 const columns = [
@@ -185,8 +185,10 @@ function fmt(t) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
-onMounted(() => { loadApps(); load(); timer = setInterval(refreshCounts, 5000) })
-onBeforeUnmount(() => { if (timer) clearInterval(timer) })
+let unregSession = null
+function stopTimer() { if (timer) { clearInterval(timer); timer = null } }
+onMounted(() => { loadApps(); load(); timer = setInterval(refreshCounts, 5000); unregSession = onSessionExpired(stopTimer) })
+onBeforeUnmount(() => { stopTimer(); if (unregSession) { unregSession(); unregSession = null } })
 
 async function loadApps() {
   try { apps.value = (await api.wafApps()) || [] } catch (e) { apps.value = [] }
