@@ -160,7 +160,21 @@ import { fmtBig } from '../utils/format'
 const d = ref({ traffic: {}, byCategory: {}, topIps: [], trend: [], events: [], byAction: {}, byRule: {}, byStatus: [], byCountry: [], byBrowser: [], byOs: [], byHost: [], byReferer: [], topPages: [] })
 const trendEl = ref(), catEl = ref(), actEl = ref(), qpsEl = ref()
 const statusEl = ref(), browserEl = ref(), osEl = ref()
-let charts = []
+// 图表实例池：每个 DOM 只 init 一次，快照刷新仅 setOption 复用。
+// 原实现每次 redraw 都 echarts.init 新实例且旧实例不销毁，SSE 快照每 3s 一次，
+// 实例与 charts 数组无限增长（1 小时约 8400 个），最终内存爆掉、主线程卡死。
+const chartHolders = {}
+function ensureChart(el, key) {
+  let c = chartHolders[key]
+  if (!c || c.isDisposed()) {
+    c = echarts.init(el.value)
+    chartHolders[key] = c
+  }
+  return c
+}
+function activeCharts() {
+  return Object.values(chartHolders).filter(c => c && !c.isDisposed())
+}
 
 const kpis = computed(() => [
   { label: '请求次数', val: d.value.traffic?.req ?? 0, color: '#2b6bff', icon: 'Connection' },
@@ -205,15 +219,16 @@ function darkTip(extra) { return { backgroundColor: 'rgba(255,255,255,0.95)', bo
 
 // ===== 攻击拦截趋势：固定展示当日 00:00~24:00 的 24 个小时桶（与后端统计口径一致） =====
 const trendWin = ref([])   // [{t, count}]，t 为小时起始秒
-let trendChart = null
 function updateTrendChart() {
-  if (!trendChart) return
+  const c = chartHolders.trend
+  if (!c || c.isDisposed()) return
   const xs = trendWin.value.map(p => fmtHour(p.t)), ys = trendWin.value.map(p => p.count)
-  trendChart.setOption({ grid: baseGrid(), tooltip: darkTip({ trigger: 'axis' }),
+  c.setOption({ grid: baseGrid(), tooltip: darkTip({ trigger: 'axis' }),
     xAxis: { type: 'category', data: xs, ...axisStyle() },
     yAxis: { type: 'value', ...axisStyle() },
     series: [{ type: 'line', smooth: true, data: ys, symbol: 'none', lineStyle: { color: '#2b6bff', width: 2 },
-      areaStyle: { color: new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:'rgba(43,107,255,0.45)'},{offset:1,color:'rgba(43,107,255,0)'}]) } }] })
+      areaStyle: { color: new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:'rgba(43,107,255,0.45)'},{offset:1,color:'rgba(43,107,255,0)'}]) } }] },
+    { notMerge: true })
 }
 function rollTrend() { /* 当日 24 小时固定窗口，不再随时间滚动 */ }
 function syncTrend(serverTrend) {
@@ -222,25 +237,30 @@ function syncTrend(serverTrend) {
   trendWin.value = arr.map(p => ({ t: p.t, count: Number(p.count) || 0 }))
   updateTrendChart()
 }
+let trendRaf = 0
 function bumpTrend(ts) {
   // SSE 实时事件：累加到所属小时桶
   const t = Math.floor((ts || Date.now() / 1000) / 3600) * 3600
   const p = trendWin.value.find(x => x.t === t)
-  if (p) { p.count++; updateTrendChart() }
+  if (!p) return
+  p.count++
+  // 高频事件合并到下一帧重绘，避免每个事件都触发一次 setOption
+  if (!trendRaf) trendRaf = requestAnimationFrame(() => { trendRaf = 0; updateTrendChart() })
 }
 function drawTrend() {
-  if (!trendChart) trendChart = echarts.init(trendEl.value)
+  ensureChart(trendEl, 'trend')
   updateTrendChart()
 }
-function drawDonut(el, data, colors) {
-  const c = echarts.init(el.value); charts.push(c)
+function drawDonut(el, data, colors, key) {
+  const c = ensureChart(el, key)
   c.setOption({ tooltip: darkTip({ trigger: 'item' }), legend: { textStyle: { color: '#606266' }, bottom: 0, type: 'scroll' },
     series: [{ type: 'pie', radius: ['42%', '68%'], center: ['50%', '44%'], data,
-      label: { color: '#303133', fontSize: 11 }, itemStyle: { borderColor: '#ffffff', borderWidth: 2 }, color: colors }] })
+      label: { color: '#303133', fontSize: 11 }, itemStyle: { borderColor: '#ffffff', borderWidth: 2 }, color: colors }] },
+    { notMerge: true })
   return c
 }
 function drawQps() {
-  const c = echarts.init(qpsEl.value); charts.push(c)
+  const c = ensureChart(qpsEl, 'qps')
   // 真实采样序列(后端环形 120 点): 平滑面积图 + 末端辉光点, 数据多时也清晰
   const raw = Array.isArray(d.value.qpsSeries) && d.value.qpsSeries.length ? d.value.qpsSeries : [0]
   const data = raw.map(v => Math.max(0, Number(v) || 0))
@@ -262,16 +282,15 @@ async function load() {
   try { d.value = await api.dashboard() } catch (e) { d.value = { traffic: {}, byCategory: {}, topIps: [], trend: [], events: [], byAction: {}, byRule: {}, byStatus: [], byCountry: [], byBrowser: [], byOs: [], byHost: [], byReferer: [], topPages: [] } }
   syncTrend(d.value.trend)
   await next()
-  charts.forEach(c => c.dispose()); charts = []
   redraw()
 }
 function redraw() {
   drawTrend()
-  drawDonut(catEl, objToList(d.value.byCategory), ['#2b6bff','#ff4d6d','#ffb020','#00b578','b37feb','#ff7a45','#36cfc9','#40a9ff'])
-  drawDonut(actEl, objToList(d.value.byAction), ['#ff4d6d','#00b578','#ffb020','#2b6bff'])
-  drawDonut(statusEl, arr2(d.value.byStatus), ['#2b6bff','#ffb020','#ff4d6d','#00b578','#b37feb','#ff7a45'])
-  drawDonut(browserEl, arr2(d.value.byBrowser), ['#40a9ff','#2b6bff','#b37feb','#00b578','#ffb020','#ff4d6d','#36cfc9'])
-  drawDonut(osEl, arr2(d.value.byOs), ['#2b6bff','#36cfc9','#40a9ff','#b37feb','#ffb020','#ff7a45'])
+  drawDonut(catEl, objToList(d.value.byCategory), ['#2b6bff','#ff4d6d','#ffb020','#00b578','b37feb','#ff7a45','#36cfc9','#40a9ff'], 'cat')
+  drawDonut(actEl, objToList(d.value.byAction), ['#ff4d6d','#00b578','#ffb020','#2b6bff'], 'act')
+  drawDonut(statusEl, arr2(d.value.byStatus), ['#2b6bff','#ffb020','#ff4d6d','#00b578','#b37feb','#ff7a45'], 'status')
+  drawDonut(browserEl, arr2(d.value.byBrowser), ['#40a9ff','#2b6bff','#b37feb','#00b578','#ffb020','#ff4d6d','#36cfc9'], 'browser')
+  drawDonut(osEl, arr2(d.value.byOs), ['#2b6bff','#36cfc9','#40a9ff','#b37feb','#ffb020','#ff7a45'], 'os')
   drawQps()
 }
 function next() { return new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))) }
@@ -313,8 +332,7 @@ function stopStream() {
   if (es) { es.close(); es = null }
 }
 function onResize() {
-  charts.forEach(c => { if (!c.isDisposed()) c.resize() })
-  if (trendChart && !trendChart.isDisposed()) trendChart.resize()
+  activeCharts().forEach(c => c.resize())
 }
 let ticker = null
 let unregSession = null
@@ -328,10 +346,11 @@ onMounted(() => {
 onBeforeUnmount(() => {
   stopStream()
   if (ticker) clearInterval(ticker)
+  if (trendRaf) { cancelAnimationFrame(trendRaf); trendRaf = 0 }
   if (unregSession) { unregSession(); unregSession = null }
   window.removeEventListener('resize', onResize)
-  charts.forEach(c => { if (!c.isDisposed()) c.dispose() })
-  if (trendChart) { if (!trendChart.isDisposed()) trendChart.dispose(); trendChart = null }
+  activeCharts().forEach(c => c.dispose())
+  Object.keys(chartHolders).forEach(k => delete chartHolders[k])
 })
 </script>
 
