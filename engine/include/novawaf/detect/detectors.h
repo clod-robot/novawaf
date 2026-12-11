@@ -48,12 +48,9 @@ public:
     DetectionResult detect(const HttpRequest& req) override {
         for (auto& payload : req.collectPayloads()) {
             int layers = 0;
+            // 所有载荷走同一套规范化：URL 解码(多层) → Unicode NFKC → HTML → SQL 语义 → 空白折叠 → 小写
             std::string norm = Decoder::normalize(payload, &layers);
-            bool acHit = ac_.containsAny(norm);
-            // 正则兜底：AC 未命中时用 \s+ 显式允许任意空白分隔关键字，
-            // 覆盖空白归一化在极端形态（混排控制字符、非 ASCII 空白）下未折叠干净的情况。
-            bool reHit = !acHit && std::regex_search(norm, sqlStrongRe());
-            if ((acHit && looksLikeSql(norm)) || reHit) {
+            if (isSqlInjection(norm)) {
                 return {Action::BLOCK, "SQLI-001", "SQLi", "SQL injection detected", norm};
             }
             // 多重 URL 编码：正常业务几乎不会二次编码，作为独立告警记录（仅记录不拦截）
@@ -66,10 +63,21 @@ public:
     }
 
 private:
-    // 高置信 SQL 结构正则：关键字间允许任意空白（\s+），编译一次全局复用
+    // 统一判定：高置信 SQL 结构（正则）优先，其余走 AC 预筛 + 语义二次确认。
+    // 正则与 AC 使用同一份归一化文本，避免"不同规则各自规范化"导致的口径不一致。
+    bool isSqlInjection(const std::string& s) {
+        // 超长载荷跳过正则（防回溯放大），仅靠 AC + 语义判定
+        if (s.size() <= 8192 && std::regex_search(s, sqlStrongRe())) return true;
+        return ac_.containsAny(s) && looksLikeSql(s);
+    }
+
+    // 高置信 SQL 结构：关键字之间允许任意空白（\s+），编译一次全局复用。
+    // 覆盖 exec/execute/concat/char 等此前 AC 命中但语义二次确认不认（不在 hasKw）而漏检的形态。
     static const std::regex& sqlStrongRe() {
         static const std::regex re(
-            R"(union\s+select|information_schema|sleep\s*\(|benchmark\s*\(|waitfor\s+delay|xp_cmdshell)",
+            R"(union\s+select|information_schema|sleep\s*\(|benchmark\s*\(|waitfor\s+delay|xp_cmdshell)"
+            R"(|exec\s*\(|execute\s*\(|concat\s*\(|char\s*\(|drop\s+table|delete\s+from|insert\s+into)"
+            R"(|update\s+\w+\s+set)",
             std::regex::ECMAScript | std::regex::optimize);
         return re;
     }
@@ -103,7 +111,10 @@ private:
                          s.find("waitfor delay") != std::string::npos;
         if (timeBased) return true;
         if (tautology) return true;
-        return hasKw && (hasComment || s.find("=") != std::string::npos);
+        // 仅保留注释作为弱组合条件：此前用 "含等号" 判定，会把 query 的参数分隔符 q=... 误当 SQL 等号，
+        // 导致 "select your favorite color" / "update profile name" 这类正常文本被拦。
+        // 数值/引号等值比较（1=1、'1'='1）已由 tautology 与正则覆盖，不需要这条弱条件。
+        return hasKw && hasComment;
     }
 
     AcAutomaton ac_;

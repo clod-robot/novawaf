@@ -81,6 +81,13 @@ static void test_decoder() {
     int layers = 0;
     novawaf::Decoder::normalize("%2527%2520or%25201%253d1", &layers);
     CHECK(layers >= 2, "double url encode layers");
+    // Unicode NFKC 实用子集：全角 ASCII 与各类 Unicode 空白必须归一
+    CHECK(novawaf::Decoder::normalize(
+              "%EF%BD%95%EF%BD%8E%EF%BD%89%EF%BD%8F%EF%BD%8E%20%EF%BD%93%EF%BD%85%EF%BD%8C%EF%BD%85%EF%BD%83%EF%BD%94")
+              == "union select", "fullwidth nfkc");
+    CHECK(novawaf::Decoder::normalize("union%C2%A0select") == "union select", "nbsp collapse");
+    CHECK(novawaf::Decoder::normalize("union%E3%80%80select") == "union select", "ideographic space collapse");
+    CHECK(novawaf::Decoder::normalize("union%E2%80%89select") == "union select", "thin space collapse");
 }
 
 static void test_detectors() {
@@ -111,6 +118,37 @@ static void test_detectors() {
     enc.query = "name=%2525hello";
     auto re = sqli.detect(enc);
     CHECK(!re.isBlocked(), "encoding alert must not block");
+
+    // 统一规范化后：exec 双重编码、全角关键字、NBSP 分隔 均须拦截
+    novawaf::HttpRequest ex;
+    ex.query = "id=%2565%2578%2565%2563%2528%2527%2569%2564%2527%2529";
+    CHECK(sqli.detect(ex).isBlocked(), "exec double encode blocked");
+
+    novawaf::HttpRequest fw;
+    fw.query = "q=%EF%BD%95%EF%BD%8E%EF%BD%89%EF%BD%8F%EF%BD%8E%20%EF%BD%93%EF%BD%85%EF%BD%8C%EF%BD%85%EF%BD%83%EF%BD%94%20%EF%BD%90%EF%BD%81%EF%BD%93%EF%BD%93";
+    CHECK(sqli.detect(fw).isBlocked(), "fullwidth sqli blocked");
+
+    novawaf::HttpRequest nb;
+    nb.query = "q=1%C2%A0union%C2%A0select%C2%A0password";
+    CHECK(sqli.detect(nb).isBlocked(), "nbsp separated sqli blocked");
+
+    // 误报回归：正常文本含 SQL 关键词但无攻击结构，不应拦截
+    novawaf::HttpRequest benign1;
+    benign1.query = "q=select your favorite color";
+    CHECK(!sqli.detect(benign1).isBlocked(), "benign select phrase not blocked");
+
+    novawaf::HttpRequest benign2;
+    benign2.query = "q=update profile name";
+    CHECK(!sqli.detect(benign2).isBlocked(), "benign update phrase not blocked");
+
+    novawaf::HttpRequest benign3;
+    benign3.query = "q=execution time is fine";
+    CHECK(!sqli.detect(benign3).isBlocked(), "benign execution word not blocked");
+
+    // 带注释的真实注入仍须拦截（弱条件保留注释分支）
+    novawaf::HttpRequest cmt;
+    cmt.query = "q=1%20select%20*%20from%20users%20--%20";
+    CHECK(sqli.detect(cmt).isBlocked(), "select from with comment blocked");
 
     novawaf::HttpRequest clean;
     clean.query = "q=hello+world";

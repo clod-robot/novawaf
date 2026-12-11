@@ -26,9 +26,13 @@ public:
             // 1. URL decode
             std::string urlDecoded = urlDecode(current);
             if (urlDecoded != current) { changed = true; ++layers; }
+            // 1.5 Unicode 兼容归一化（NFKC 实用子集）：全角 ASCII → 半角、各类 Unicode 空白 → 空格
+            //      （对抗 ｕｎｉｏｎ ｓｅｌｅｃｔ 全角绕过、NBSP/U+3000 等非常规空白分隔）
+            std::string uniNorm = unicodeNormalize(urlDecoded);
+            if (uniNorm != urlDecoded) { changed = true; }
             // 2. HTML entity decode
-            std::string htmlDecoded = htmlEntityDecode(urlDecoded);
-            if (htmlDecoded != urlDecoded) { changed = true; }
+            std::string htmlDecoded = htmlEntityDecode(uniNorm);
+            if (htmlDecoded != uniNorm) { changed = true; }
             // 2.5 SQL 语义归一化：注释块/十六进制串/反引号 → 可被词法识别的形态
             //      （对抗 0x3127... 十六进制编码、/**/ 注释替换空格、`ident` 反引号包裹等绕过）
             std::string sqlNorm = sqlNormalize(htmlDecoded);
@@ -69,6 +73,61 @@ public:
                 out.push_back(c);
                 prevSpace = false;
             }
+        }
+        return out;
+    }
+
+    // Unicode 兼容归一化（NFKC 实用子集，无 ICU 依赖）：
+    //   - 全角 ASCII（U+FF01..U+FF5E）→ 半角：ｕｎｉｏｎ → union
+    //   - 各类 Unicode 空白（NBSP U+00A0、U+2000..U+200A、U+2028/2029、U+202F、U+205F、U+3000）→ 空格
+    //   - BOM（U+FEFF）直接丢弃
+    // 只影响检测口径，不改动转发内容；按 UTF-8 字节序列识别，单次线性扫描。
+    static std::string unicodeNormalize(const std::string& s) {
+        std::string out;
+        out.reserve(s.size());
+        for (size_t i = 0; i < s.size();) {
+            unsigned char c = (unsigned char)s[i];
+            // 两字节：C2 A0 = NBSP
+            if (c == 0xC2 && i + 1 < s.size() && (unsigned char)s[i + 1] == 0xA0) {
+                out.push_back(' ');
+                i += 2;
+                continue;
+            }
+            if (c == 0xE3 && i + 2 < s.size()) {
+                unsigned char b2 = (unsigned char)s[i + 1], b3 = (unsigned char)s[i + 2];
+                // U+3000 表意空格 E3 80 80
+                if (b2 == 0x80 && b3 == 0x80) { out.push_back(' '); i += 3; continue; }
+            }
+            if (c == 0xEF && i + 2 < s.size()) {
+                unsigned char b2 = (unsigned char)s[i + 1], b3 = (unsigned char)s[i + 2];
+                // U+FEFF BOM
+                if (b2 == 0xBB && b3 == 0xBF) { i += 3; continue; }
+                // U+FF01..U+FF3F：EF BC 81..BF
+                if (b2 == 0xBC && b3 >= 0x81 && b3 <= 0xBF) {
+                    out.push_back((char)(b3 - 0x81 + 0x21));
+                    i += 3;
+                    continue;
+                }
+                // U+FF40..U+FF5E：EF BD 80..9E
+                if (b2 == 0xBD && b3 >= 0x80 && b3 <= 0x9E) {
+                    out.push_back((char)(b3 - 0x80 + 0x40));
+                    i += 3;
+                    continue;
+                }
+            }
+            if (c == 0xE2 && i + 2 < s.size()) {
+                unsigned char b2 = (unsigned char)s[i + 1], b3 = (unsigned char)s[i + 2];
+                // U+2000..U+200A / U+2028 / U+2029 / U+202F：E2 80 80..8A、A8、A9、AF
+                if (b2 == 0x80 && ((b3 >= 0x80 && b3 <= 0x8A) || b3 == 0xA8 || b3 == 0xA9 || b3 == 0xAF)) {
+                    out.push_back(' ');
+                    i += 3;
+                    continue;
+                }
+                // U+205F：E2 81 9F
+                if (b2 == 0x81 && b3 == 0x9F) { out.push_back(' '); i += 3; continue; }
+            }
+            out.push_back((char)c);
+            ++i;
         }
         return out;
     }
