@@ -36,7 +36,14 @@ const routes = [
       { path: 'conf/time', component: () => import('../views/Placeholder.vue'), meta: { title: '系统时间' } },
       { path: 'conf/logcfg', component: () => import('../views/Placeholder.vue'), meta: { title: '日志配置' } },
       { path: 'conf/storage', component: () => import('../views/Placeholder.vue'), meta: { title: '存储管理' } },
-      { path: 'conf/cluster', component: () => import('../views/Placeholder.vue'), meta: { title: '集群节点' } }
+      { path: 'conf/cluster', component: () => import('../views/Placeholder.vue'), meta: { title: '集群节点' } },
+      { path: 'conf/cert', component: () => import('../views/Placeholder.vue'), meta: { title: '证书管理' } },
+      { path: 'conf/weakpwd', component: () => import('../views/Placeholder.vue'), meta: { title: 'WEB弱密码字典' } },
+      { path: 'conf/category', component: () => import('../views/Placeholder.vue'), meta: { title: '分类管理' } },
+      { path: 'conf/ipgroup', component: () => import('../views/IpGroup.vue'), meta: { perm: 'waf:ipgroup:list', title: 'IP地址组' } },
+      { path: 'conf/ua', component: () => import('../views/Placeholder.vue'), meta: { title: 'UA组' } },
+      { path: 'conf/pagetpl', component: () => import('../views/Placeholder.vue'), meta: { title: '页面模板' } },
+      { path: 'conf/authuser', component: () => import('../views/Placeholder.vue'), meta: { title: '认证用户' } }
     ]
   }
 ]

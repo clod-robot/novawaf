@@ -26,12 +26,12 @@
                  active-text-color="#ffffff" class="side-menu">
           <template v-for="m in menus" :key="m.path || m.title">
             <el-menu-item v-if="!m.children" :index="m.path">
-              <el-icon><component :is="m.icon" /></el-icon><span>{{ m.title }}</span>
+              <el-icon v-if="m.icon"><component :is="m.icon" /></el-icon><span>{{ m.title }}</span>
             </el-menu-item>
             <el-sub-menu v-else :index="m.title">
-              <template #title><el-icon><component :is="m.icon" /></el-icon><span>{{ m.title }}</span></template>
+              <template #title><el-icon v-if="m.icon"><component :is="m.icon" /></el-icon><span>{{ m.title }}</span></template>
               <el-menu-item v-for="s in m.children" :key="s.path" :index="s.path">
-                <el-icon><component :is="s.icon" /></el-icon><span>{{ s.title }}</span>
+                <el-icon v-if="s.icon"><component :is="s.icon" /></el-icon><span>{{ s.title }}</span>
               </el-menu-item>
             </el-sub-menu>
           </template>
@@ -129,7 +129,13 @@ const confMenus = [
     { path: '/conf/schedule', title: '定时任务', icon: 'AlarmClock' }
   ] },
   { title: '对象管理', icon: 'Collection', children: [
-    { path: '/common/ipgroup', title: 'IP组管理', perm: 'waf:ipgroup:list', icon: 'Location' }
+    { path: '/conf/cert', title: '证书管理' },
+    { path: '/conf/weakpwd', title: 'WEB弱密码字典' },
+    { path: '/conf/category', title: '分类管理' },
+    { path: '/conf/ipgroup', title: 'IP地址组', perm: 'waf:ipgroup:list' },
+    { path: '/conf/ua', title: 'UA组' },
+    { path: '/conf/pagetpl', title: '页面模板' },
+    { path: '/conf/authuser', title: '认证用户' }
   ] },
   { title: '系统配置', icon: 'Setting', children: [
     { path: '/conf/network', title: '网络配置', crumb: '系统管理', icon: 'Connection' },
