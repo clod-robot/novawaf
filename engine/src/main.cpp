@@ -20,7 +20,7 @@
 #include "novawaf/detect/ips_engine.h"
 
 // 引擎版本号：与仓库根 VERSION 文件一致，发版时同步更新
-#define NOVAWAF_VERSION "1.2.0-rc.6"
+#define NOVAWAF_VERSION "1.2.0-rc.10"
 #include "novawaf/detect/threat_intel.h"
 #include "novawaf/detect/ransomware_detector.h"
 #include "novawaf/av/clamav_client.h"
@@ -2059,6 +2059,17 @@ int main(int argc, char** argv) {
     signal(SIGTERM, onDrainSignal);
     signal(SIGINT, onDrainSignal);
 
+    // 排空看门狗：收到 SIGQUIT/SIGTERM 后最多再给 40s（reactor 自身排空上限 30s）。
+    // 关闭阶段可能被在途长连接/临时阻塞写挂住而不返回，旧 worker 长时间不退出会让
+    // 版本校验（engine_ops.sh 等 1 个 worker）误判升级失败并回切，故到点强制结束。
+    std::thread([] {
+        while (!g_drainReq) std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        std::this_thread::sleep_for(std::chrono::seconds(40));
+        std::printf("[worker %d] drain watchdog: 40s 未退出，强制结束\n", (int)getpid());
+        std::fflush(stdout);
+        std::_Exit(0);
+    }).detach();
+
 // region debug-point segv-bt
     // SIGSEGV/SIGBUS 自取证：崩溃瞬间把带时间戳的符号化栈回溯追加到 /tmp/novawaf-crash.log，
     // 然后恢复默认处理重新抛出（systemd 记 SIGSEGV、内核照常可产 core）。
@@ -2479,25 +2490,34 @@ int main(int argc, char** argv) {
             int port = getenv("NOVA_REDIS_PORT") ? atoi(getenv("NOVA_REDIS_PORT")) : 6379;
             const char* pass = getenv("NOVA_REDIS_PASS");
             int db = getenv("NOVA_REDIS_DB") ? atoi(getenv("NOVA_REDIS_DB")) : 0;
-            auto dist = EndpointRateGuard::instance().snapshot();
+            auto floodVerdict = FloodGuard::instance().verdict();
+            bool attackActive = floodVerdict.level >= 2;
+            auto dist = EndpointRateGuard::instance().snapshot(attackActive);
             long ts = (long)time(nullptr);
-            char mbuf[512];
+            char mbuf[768];
             std::snprintf(mbuf, sizeof mbuf,
-                "{\"stage\":%d,\"l1LastMin\":%ld,\"bansLastMin\":%ld,\"ts\":%ld}",
+                "{\"stage\":%d,\"l1LastMin\":%ld,\"bansLastMin\":%ld,\"ts\":%ld,"
+                "\"attackActive\":%s,\"attackLevel\":%d,\"attackKind\":\"%s\"}",
                 EndpointRateGuard::instance().stage(),
                 EndpointRateGuard::instance().l1LastMin(),
-                EndpointRateGuard::instance().bansLastMin(), ts);
+                EndpointRateGuard::instance().bansLastMin(), ts,
+                attackActive ? "true" : "false", floodVerdict.level,
+                FloodGuard::kindName(floodVerdict.kind));
             RedisClient r;
             if (!r.connect(rh, port, pass ? pass : "", db)) continue;
             r.set("novawaf:ratelimit:metrics", mbuf);
             for (auto& d : dist) {
-                char jbuf[768];
+                char jbuf[1024];
                 std::snprintf(jbuf, sizeof jbuf,
                     "{\"class\":\"%s\",\"ts\":%ld,\"keys\":%d,\"p50\":%.3f,\"p99\":%.3f,"
                     "\"p999\":%.3f,\"burstP999\":%.3f,\"utilP95\":%.3f,"
-                    "\"suggestQps\":%.3f,\"suggestBurst\":%d,\"wouldBlock1m\":%ld}",
+                    "\"suggestQps\":%.3f,\"suggestBurst\":%d,\"wouldBlock1m\":%ld,"
+                    "\"anomaly\":%s,\"baselineMean\":%.3f,\"baselineThreshold\":%.3f,"
+                    "\"baselineSamples\":%ld}",
                     d.cls.c_str(), ts, d.keys, d.p50, d.p99, d.p999, d.burstP999,
-                    d.utilP95, d.suggestQps, d.suggestBurst, d.wouldBlock1m);
+                    d.utilP95, d.suggestQps, d.suggestBurst, d.wouldBlock1m,
+                    d.anomaly ? "true" : "false", d.baselineMean, d.baselineThreshold,
+                    d.baselineSamples);
                 std::string key = std::string("novawaf:ratelimit:dist:") + d.cls;
                 r.set(key, jbuf);
                 r.rpush(key + ":hist", jbuf);

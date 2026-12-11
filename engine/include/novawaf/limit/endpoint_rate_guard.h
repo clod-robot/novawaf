@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "novawaf/core/json.h"
+#include "novawaf/ddos/flood_guard.h"
 
 namespace novawaf {
 
@@ -248,8 +249,12 @@ public:
         double suggestQps = 0;               // max(P99×3, 业务最小值)
         int suggestBurst = 0;                // ceil(P99.9@3s)
         long wouldBlock1m = 0;               // monitor 模式本该拦截次数
+        bool anomaly = false;                 // 端点类 EWMA+CUSUM 持续异常
+        double baselineMean = 0;              // 正常期 P99 基线（攻击期冻结）
+        double baselineThreshold = 0;         // μ+kσ（含绝对地板）
+        long baselineSamples = 0;             // 已学习分钟样本数
     };
-    std::vector<DistStat> snapshot() {
+    std::vector<DistStat> snapshot(bool attackActive = false) {
         auto pol = policy_.load();
         std::vector<std::vector<double>> qps((int)EpClass::N), b3((int)EpClass::N), util((int)EpClass::N);
         for (auto& sh : shards_) {
@@ -288,8 +293,21 @@ public:
             d.utilP95 = pct(util[c], 95);
             double minQ = pol ? pol->cls[c].minQps : 0;
             d.suggestQps = std::max(d.p99 * 3.0, minQ);
-            d.suggestBurst = (int)std::ceil(d.burstP999);  // P99.9 3s 窗口峰值个数
+            // 突发容量口径：至少 3 个令牌（auth 等小流量类别不被压到 1，保留分钟级突发），
+            // 且能吸收 3 秒连续正常流量；再与观测到的 3s 峰值个数取大。若只看 P99.9，
+            // 低流量时段会被算成 1，采纳后正常突发立刻 429。
+            double capByQps = std::ceil(d.suggestQps * 3.0);
+            d.suggestBurst = (int)std::ceil(std::max({d.burstP999, capByQps, 3.0}));
+            if ((EpClass)c == EpClass::STATIC) {
+                // static 只记账不限速，建议值无意义：置 0 避免运维误采纳出无意义的桶。
+                d.suggestQps = 0;
+                d.suggestBurst = 0;
+            }
             d.wouldBlock1m = wouldBlock_[c].exchange(0, std::memory_order_relaxed);
+            d.anomaly = endpointDet_[c].observe(d.p99, attackActive);
+            d.baselineMean = endpointDet_[c].mean();
+            d.baselineThreshold = endpointDet_[c].threshold();
+            d.baselineSamples = (long)endpointDet_[c].samples();
             out.push_back(d);
         }
         l1Last_ = l1Total_.exchange(0, std::memory_order_relaxed);
@@ -301,7 +319,16 @@ public:
     int stage() const { auto p = policy_.load(); return p ? p->stage : 0; }
 
 private:
-    EndpointRateGuard() { configure(std::make_shared<const Policy>(defaultPolicy())); }
+    EndpointRateGuard() {
+        auto pol = std::make_shared<const Policy>(defaultPolicy());
+        configure(pol);
+        for (int c = 0; c < (int)EpClass::N; ++c) {
+            flood_detail::AdaptiveDetector::Params p;
+            p.alpha = 0.05; p.k = 4.0; p.floor = std::max(0.1, pol->cls[c].minQps);
+            p.warmup = 30; p.confirm = 3;  // 分钟级样本：暖机 30 分钟，连续 3 分钟确认
+            endpointDet_[c].params(p);
+        }
+    }
 
     struct Bucket { double tokens = 0; double cap = -1; int64_t lastMs = 0; };
     struct Ring { uint16_t slots[12] = {}; int curSec = -1; int64_t lastSecAbs = 0; };
@@ -322,6 +349,7 @@ private:
     std::atomic<long> wouldBlock_[(int)EpClass::N] = {};
     std::atomic<long> l1Total_{0}, bansTotal_{0};
     long l1Last_ = 0, bansLast_ = 0;
+    flood_detail::AdaptiveDetector endpointDet_[(int)EpClass::N];
 
     Shard& shardOf(const std::string& ip) {
         return shards_[std::hash<std::string>{}(ip) & (kShards - 1)];

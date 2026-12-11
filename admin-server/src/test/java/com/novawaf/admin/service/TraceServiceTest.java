@@ -174,11 +174,10 @@ class TraceServiceTest {
 
     @Test
     void ipDetailBuildsTimelineAndStageFlow() {
-        when(listOps.range(TraceService.K_EVENTS, 0, -1)).thenReturn(List.of(
+        when(listOps.range(TraceService.K_EV_IP + "1.2.3.4", 0, -1)).thenReturn(List.of(
                 ev(300, "1.2.3.4", "block", "RCE", "5", "critical"),
                 ev(100, "1.2.3.4", "log", "Scanner", "8", "low"),
-                ev(200, "1.2.3.4", "block", "SQLi", "1", "high"),
-                ev(150, "8.8.8.8", "block", "XSS", "3", "high"))); // 其他 IP 应被过滤
+                ev(200, "1.2.3.4", "block", "SQLi", "1", "high")));
 
         Map<String, Object> d = service.ipDetail("1.2.3.4");
         assertEquals(3L, d.get("count"));
@@ -202,6 +201,7 @@ class TraceServiceTest {
 
     @Test
     void ipDetailNotFound() {
+        when(listOps.range(TraceService.K_EV_IP + "2.2.2.2", 0, -1)).thenReturn(null);
         when(listOps.range(TraceService.K_EVENTS, 0, -1)).thenReturn(List.of(
                 ev(1, "1.1.1.1", "block", "SQLi", "1", "high")));
         BusinessException e = assertThrows(BusinessException.class, () -> service.ipDetail("2.2.2.2"));

@@ -171,6 +171,9 @@ export const api = {
   rateLimitGet: () => http.get('/settings/ratelimit'),
   rateLimitSave: (d) => http.put('/settings/ratelimit', d),
   rateLimitDist: (cls, limit) => http.get('/settings/ratelimit/dist/' + cls, { params: { limit } }),
+  rateLimitAdopt: (cls) => http.post('/settings/ratelimit/adopt/' + cls),
+  rateLimitAdjustments: (limit = 100) => http.get('/settings/ratelimit/adjustments', { params: { limit } }),
+  rateLimitRollback: (id) => http.post('/settings/ratelimit/rollback/' + id),
   // API 资产自动发现：目录(影子/僵尸)、概览、登记清单 CRUD、一键登记、CSV 导入
   apiAssetList: (p) => http.get('/waf/api-assets/list', { params: p }),
   apiAssetStats: () => http.get('/waf/api-assets/stats'),

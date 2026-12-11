@@ -17,6 +17,7 @@
 #include "novawaf/protect/geo_filter.h"
 #include "novawaf/protect/tamper_cache.h"
 #include "novawaf/limit/rate_limiter.h"
+#include "novawaf/ddos/flood_guard.h"
 #include "novawaf/net/http_parser.h"
 #include "novawaf/ddos/ddos_guard.h"
 #include "novawaf/ai/llm_client.h"
@@ -1060,6 +1061,27 @@ static void test_tamper_cache() {
     tc.setEventHook(nullptr);
 }
 
+static void test_adaptive_freeze() {
+    TEST("AdaptiveDetector attack-period freeze");
+    novawaf::flood_detail::AdaptiveDetector::Params p;
+    p.alpha = 0.5;
+    p.k = 3.0;
+    p.floor = 1.0;
+    p.warmup = 2;
+    p.confirm = 1;
+    novawaf::flood_detail::AdaptiveDetector d(p);
+    d.observe(10);
+    d.observe(10);
+    CHECK(d.observe(100, true), "frozen baseline still detects anomaly");
+    CHECK(std::abs(d.mean() - 10.0) < 1e-9, "attack sample does not pollute baseline");
+
+    novawaf::flood_detail::AdaptiveDetector warm(p);
+    warm.observe(5);
+    warm.observe(100, true);
+    CHECK(warm.samples() == 1, "freeze pauses warm-up sample count");
+    CHECK(std::abs(warm.mean() - 5.0) < 1e-9, "freeze pauses warm-up learning");
+}
+
 int main() {
     std::printf("NovaWAF Core Unit Tests\n");
     std::printf("=======================\n\n");
@@ -1070,6 +1092,7 @@ int main() {
     test_detectors();
     test_pipeline();
     test_rate_limiter();
+    test_adaptive_freeze();
     test_http_parser();
     test_mpmc_queue();
     test_buffer();

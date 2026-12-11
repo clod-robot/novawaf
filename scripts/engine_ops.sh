@@ -20,6 +20,7 @@ LOCK="$ROOT/.ops.lock"
 BIN_NAME="novawaf-engine"
 UNIT="novawaf-engine"
 SETTLE_TIMEOUT=55   # 滚动排空 30s 兜底 + 启动余量
+RETIRE_GRACE=20     # 新 worker 就绪后，旧 worker 的排空宽限期（超时强制结束）
 
 jesc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 die()  { printf '{"ok":false,"error":"%s"}\n' "$(jesc "$1")"; exit 1; }
@@ -59,15 +60,26 @@ master_pid() {  # → master pid（存活 supervise master），失败返回 1
     printf '%s' "$p"
 }
 
-# 等待滚动稳定：master 存活且仅剩 1 个 worker 且版本匹配 expect
+# 等待滚动稳定：master 存活且目标版本 worker 就绪，且旧 worker 已退出。
+# 收敛兜底：新版本 worker 已就绪并接管流量后，旧 worker 若在 RETIRE_GRACE 内仍未
+# 排空退出（历史二进制没有排空看门狗时会出现），直接结束旧 worker——否则版本校验
+# 会因"始终有 2 个 worker"误判升级失败并回切，升级永远无法完成。
 wait_settled() {  # $1=期望版本 $2=超时秒
-    local end=$(( $(date +%s) + $2 )) mp cnt v
+    local end=$(( $(date +%s) + $2 )) mp cnt v w
+    local graceEnd=$(( $(date +%s) + RETIRE_GRACE ))
     while :; do
         if mp=$(master_pid); then
             cnt=$(pgrep -P "$mp" | wc -l)
             if [ "$cnt" -eq 1 ]; then
                 v=$(ver_of_pid "$(pgrep -P "$mp" | head -n1)")
                 [ "$v" = "$1" ] && return 0
+            fi
+            if [ "$cnt" -gt 1 ] && [ "$(date +%s)" -ge "$graceEnd" ]; then
+                for w in $(pgrep -P "$mp"); do
+                    v=$(ver_of_pid "$w")
+                    [ "$v" = "$1" ] || kill -KILL "$w" 2>/dev/null || true
+                done
+                sleep 1
             fi
         fi
         [ "$(date +%s)" -ge "$end" ] && return 1

@@ -113,7 +113,10 @@
           <span class="t">阈值管理 · 端点分级限流</span>
           <div>
             <el-tag :type="stageTag" effect="dark">{{ stageLabel }}</el-tag>
-            <el-button size="small" style="margin-left:10px" @click="openRl">配置弹窗</el-button>
+            <el-tag v-if="rl.policy?.autoTune?.enabled" size="small" type="success" style="margin-left:8px">自动调参已开启</el-tag>
+            <el-tag v-if="rl.metrics?.attackActive" size="small" type="danger" style="margin-left:8px">攻击期 · 学习冻结</el-tag>
+            <el-button size="small" style="margin-left:10px" @click="openRlAudits">调整记录</el-button>
+            <el-button size="small" style="margin-left:8px" @click="openRl">配置弹窗</el-button>
           </div>
         </div>
       </template>
@@ -133,11 +136,11 @@
         </el-table-column>
         <el-table-column label="建议阈值" width="100">
           <template #default="{ row }">
-            <span class="rl-suggest">{{ row.dist ? fmtNum(row.dist.suggestQps) : '采集中' }}</span>
+            <span class="rl-suggest">{{ row.cls === 'static' ? '—' : row.dist ? fmtNum(row.dist.suggestQps) : '采集中' }}</span>
           </template>
         </el-table-column>
         <el-table-column label="建议 Burst" width="90">
-          <template #default="{ row }">{{ row.dist?.suggestBurst ?? '—' }}</template>
+          <template #default="{ row }">{{ row.cls === 'static' ? '—' : (row.dist?.suggestBurst ?? '—') }}</template>
         </el-table-column>
         <el-table-column label="桶利用率 P95" width="110">
           <template #default="{ row }">
@@ -147,11 +150,29 @@
         <el-table-column label="本应拦截/分" width="100">
           <template #default="{ row }">{{ row.dist?.wouldBlock1m ?? 0 }}</template>
         </el-table-column>
-        <el-table-column label="状态">
+        <el-table-column label="状态" width="100">
           <template #default="{ row }">
             <el-tag size="small" :type="row.cfg.enabled ? 'success' : 'info'" effect="plain">
               {{ row.cls === 'static' ? '只记账' : row.cfg.enabled ? '启用' : '停用' }}
             </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="自动 / 异常" width="120">
+          <template #default="{ row }">
+            <div class="rl-auto-state">
+              <el-tag size="small" :type="row.cfg.auto ? 'success' : 'info'" effect="plain">
+                {{ row.cfg.auto ? '自动' : '手工' }}
+              </el-tag>
+              <el-tag v-if="rl.autoState?.[row.cls]?.tightened" size="small" type="danger">收紧中</el-tag>
+              <el-tag v-else-if="row.dist?.anomaly" size="small" type="warning">异常</el-tag>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="100" fixed="right">
+          <template #default="{ row }">
+            <el-button v-if="row.cls !== 'static'" size="small" type="primary" link
+                       :disabled="!row.dist?.suggestQps || !row.dist?.keys" :loading="adoptingCls === row.cls"
+                       @click="adoptRl(row)">采纳建议</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -166,7 +187,15 @@
         <span class="hint">引擎指标：L1 限流 {{ rl.metrics.l1LastMin ?? 0 }}/分 · L2 封禁 {{ rl.metrics.bansLastMin ?? 0 }}/分 · 策略版本 v{{ rl.version }}</span>
       </div>
 
-      <el-dialog v-model="rlDlg" title="阈值策略配置" width="680px" append-to-body>
+      <el-dialog v-model="rlDlg" title="阈值策略配置" width="760px" append-to-body>
+        <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
+          title="自动模式默认关闭，仅对勾选“自动”的端点类别生效。上调快、下调慢，单步不超过 ±20%；异常时临时收紧 50%，连续 10 分钟正常自动回弹。" />
+        <div class="rl-stage rl-auto-options">
+          <span class="label">自动调参</span>
+          <el-switch v-model="rlForm.autoTune.enabled" active-text="开启" inactive-text="关闭" />
+          <el-checkbox v-model="rlForm.autoTune.anomalyProtect" :disabled="!rlForm.autoTune.enabled">异常自动收紧/回弹</el-checkbox>
+          <el-checkbox v-model="rlForm.autoTune.freezeOnAttack" :disabled="!rlForm.autoTune.enabled">攻击期冻结</el-checkbox>
+        </div>
         <div class="rl-stage">
           <span class="label">上线阶段</span>
           <el-radio-group v-model="rlForm.stage">
@@ -209,6 +238,11 @@
               <el-switch v-model="row.cfg.enabled" :disabled="row.cls === 'static'" />
             </template>
           </el-table-column>
+          <el-table-column label="自动" width="70">
+            <template #default="{ row }">
+              <el-switch v-model="row.cfg.auto" :disabled="row.cls === 'static' || !rlForm.autoTune.enabled" />
+            </template>
+          </el-table-column>
         </el-table>
         <div class="rl-stage" style="margin-top:12px">
           <span class="label">封禁阶梯</span>
@@ -222,6 +256,40 @@
           <el-button @click="rlDlg = false">取消</el-button>
           <el-button type="primary" :loading="rlSaving" @click="saveRl">保存并热生效</el-button>
         </template>
+      </el-dialog>
+
+      <el-dialog v-model="rlAuditDlg" title="阈值调整记录与回滚" width="1080px" append-to-body>
+        <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
+          title="保留最近 500 条自动标定、异常收紧/回弹、一键采纳和人工回滚记录。回滚恢复该记录中的旧 QPS/Burst，不影响其他端点类别。" />
+        <el-table :data="rlAudits" size="small" max-height="480" v-loading="rlAuditLoading" empty-text="暂无调整记录">
+          <el-table-column label="时间" width="155">
+            <template #default="{ row }">{{ fmtRlTime(row.ts) }}</template>
+          </el-table-column>
+          <el-table-column label="端点类别" width="115">
+            <template #default="{ row }">{{ CLS_LABEL[row.cls] || row.cls }}</template>
+          </el-table-column>
+          <el-table-column label="类型" width="100">
+            <template #default="{ row }">
+              <el-tag size="small" :type="rlActionTag(row.action)">{{ RL_ACTION[row.action] || row.action }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="QPS 旧值 → 新值" width="145">
+            <template #default="{ row }">{{ fmtNum(row.oldQps) }} → <b>{{ fmtNum(row.newQps) }}</b></template>
+          </el-table-column>
+          <el-table-column label="Burst 旧值 → 新值" width="150">
+            <template #default="{ row }">{{ row.oldBurst }} → <b>{{ row.newBurst }}</b></template>
+          </el-table-column>
+          <el-table-column label="P99 依据" width="90">
+            <template #default="{ row }">{{ fmtNum(row.p99) }}</template>
+          </el-table-column>
+          <el-table-column label="操作者" width="85" prop="actor" />
+          <el-table-column label="调整依据" min-width="220" prop="reason" show-overflow-tooltip />
+          <el-table-column label="操作" width="75" fixed="right">
+            <template #default="{ row }">
+              <el-button size="small" type="danger" link @click="rollbackRl(row)">回滚</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
       </el-dialog>
     </el-card>
 
@@ -289,10 +357,15 @@ const PRESETS = {
   strict: { read: { qps: 8, burst: 15, minQps: 8 },    write: { qps: 2, burst: 4, minQps: 2 },    upload: { qps: 1, burst: 2, minQps: 1 }, auth: { qps: 0.05, burst: 2, minQps: 0.05 } }
 }
 const STAGE_LABEL = ['monitor-only 采集中', '阶段1 · 仅 auth 限流', '阶段2 · +读/写/上传限流', '阶段3 · +封禁阶梯(L2)']
-const rl = ref({ policy: null, version: '0', metrics: null, dist: {} })
+const RL_ACTION = { 'calibrate-up': '自动上调', 'calibrate-down': '自动下调', tighten: '异常收紧', rebound: '自动回弹', adopt: '采纳建议', rollback: '人工回滚' }
+const rl = ref({ policy: null, version: '0', metrics: null, dist: {}, autoState: null })
 const rlDlg = ref(false)
 const rlSaving = ref(false)
-const rlForm = ref({ stage: 0, banStrikes: 3, banSec: 300, classes: {} })
+const adoptingCls = ref('')
+const rlAuditDlg = ref(false)
+const rlAuditLoading = ref(false)
+const rlAudits = ref([])
+const rlForm = ref({ stage: 0, banStrikes: 3, banSec: 300, classes: {}, autoTune: { enabled: false, anomalyProtect: true, freezeOnAttack: true } })
 
 const stageLabel = computed(() => STAGE_LABEL[rl.value.policy?.stage ?? 0])
 const stageTag = computed(() => ['info', 'warning', 'warning', 'danger'][rl.value.policy?.stage ?? 0])
@@ -303,7 +376,7 @@ const rlRows = computed(() => CLS_ORDER.map(cls => ({
 })))
 const rlFormRows = computed(() => CLS_ORDER.map(cls => ({
   cls, label: CLS_LABEL[cls],
-  cfg: rlForm.value.classes[cls] || (rlForm.value.classes[cls] = { qps: 0, burst: 0, minQps: 0, enabled: true })
+  cfg: rlForm.value.classes[cls] || (rlForm.value.classes[cls] = { qps: 0, burst: 0, minQps: 0, enabled: true, auto: false })
 })))
 
 function fmtNum(v) {
@@ -322,7 +395,8 @@ function openRl() {
     stage: p.stage ?? 0,
     banStrikes: p.banStrikes ?? 3,
     banSec: p.banSec ?? 300,
-    classes: JSON.parse(JSON.stringify(p.classes || {}))
+    classes: JSON.parse(JSON.stringify(p.classes || {})),
+    autoTune: { enabled: false, anomalyProtect: true, freezeOnAttack: true, ...(p.autoTune || {}) }
   }
   rlDlg.value = true
 }
@@ -350,6 +424,46 @@ async function saveRl() {
   } finally {
     rlSaving.value = false
   }
+}
+
+async function adoptRl(row) {
+  adoptingCls.value = row.cls
+  try {
+    const msg = await api.rateLimitAdopt(row.cls)
+    ElMessage.success(msg)
+    await loadRl()
+  } finally {
+    adoptingCls.value = ''
+  }
+}
+
+async function openRlAudits() {
+  rlAuditDlg.value = true
+  rlAuditLoading.value = true
+  try { rlAudits.value = await api.rateLimitAdjustments(100) }
+  finally { rlAuditLoading.value = false }
+}
+
+async function rollbackRl(row) {
+  try {
+    await ElMessageBox.confirm(
+      `确认将「${CLS_LABEL[row.cls] || row.cls}」回滚到 QPS ${fmtNum(row.oldQps)}、Burst ${row.oldBurst}？`,
+      '回滚阈值调整', { type: 'warning', confirmButtonText: '确认回滚', cancelButtonText: '取消' })
+  } catch { return }
+  const msg = await api.rateLimitRollback(row.id)
+  ElMessage.success(msg)
+  await loadRl()
+  await openRlAudits()
+}
+
+function fmtRlTime(ts) {
+  const n = Number(ts)
+  return n > 0 ? new Date(n * 1000).toLocaleString('zh-CN', { hour12: false }) : '—'
+}
+
+function rlActionTag(action) {
+  return { tighten: 'danger', rebound: 'success', rollback: 'warning', adopt: 'primary',
+    'calibrate-up': 'success', 'calibrate-down': 'info' }[action] || 'info'
 }
 
 
@@ -431,6 +545,8 @@ onMounted(load)
 .rl-cls { color: #303133; }
 .rl-suggest { color: var(--cyan); font-weight: 600; }
 .rl-warn { color: #ffb020; font-weight: 600; }
+.rl-auto-state { display: flex; align-items: center; gap: 4px; }
+.rl-auto-options { padding: 10px 12px; background: rgba(43, 107, 255, .04); border: 1px solid var(--line); border-radius: 4px; }
 .rl-stage { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
 .rl-stage .label, .rl-presets .label { font-size: 13px; color: #303133; font-weight: 600; }
 .rl-presets { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }

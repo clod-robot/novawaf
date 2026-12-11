@@ -42,6 +42,33 @@ public class RateLimitController {
         return Result.ok(msg);
     }
 
+    /** 一键采纳该类别的实时建议阈值。 */
+    @RequirePerms("system:settings:edit")
+    @PostMapping("/adopt/{cls}")
+    public Result<String> adopt(@PathVariable String cls) {
+        String by = UserContext.get() == null ? "system" : UserContext.get().getUsername();
+        String msg = svc.adopt(cls, by);
+        audit.record(by, "system", "一键采纳限流建议", "POST", null, 1, "cls=" + cls, 0);
+        return Result.ok(msg);
+    }
+
+    /** 自动/手工阈值调整审计，支持按记录回滚。 */
+    @RequirePerms("system:settings:list")
+    @GetMapping("/adjustments")
+    public Result<List<Object>> adjustments(@RequestParam(defaultValue = "100") int limit) {
+        return Result.ok(svc.adjustments(limit));
+    }
+
+    /** 回滚单次调整：恢复该记录中的旧 QPS/Burst。 */
+    @RequirePerms("system:settings:edit")
+    @PostMapping("/rollback/{id}")
+    public Result<String> rollback(@PathVariable String id) {
+        String by = UserContext.get() == null ? "system" : UserContext.get().getUsername();
+        String msg = svc.rollback(id, by);
+        audit.record(by, "system", "回滚限流阈值调整", "POST", null, 1, "id=" + id, 0);
+        return Result.ok(msg);
+    }
+
     /** 某类别的分钟级分布历史（P50/P99/P99.9、3s 峰值、桶利用率趋势） */
     @RequirePerms("system:settings:list")
     @GetMapping("/dist/{cls}")

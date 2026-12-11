@@ -112,12 +112,13 @@ public:
     explicit AdaptiveDetector(const Params& p) : p_(p) {}
     void params(const Params& p) { p_ = p; }
 
-    // 每 1s 喂入一个样本；返回 true 表示当前处于持续异常态
-    bool observe(double x) {
+    // 每 1s 喂入一个样本；返回 true 表示当前处于持续异常态。
+    // freezeLearning=true 时只检测、不更新基线/暖机计数，供攻击期防止训练污染。
+    bool observe(double x) { return observe(x, false); }
+    bool observe(double x, bool freezeLearning) {
         lastX_ = x;
         if (n_ < (int64_t)p_.warmup) {
-            update(x);
-            ++n_;
+            if (!freezeLearning) { update(x); ++n_; }
             streak_ = 0;
             alarm_ = false;
             lastThr_ = std::max(p_.floor, mean_ + p_.k * sigma());
@@ -142,7 +143,7 @@ public:
         streak_ = suspect ? streak_ + 1 : 0;
         if (!suspect) cusum_ *= 0.5;          // 恢复期自然衰减
         alarm_ = streak_ >= p_.confirm;
-        if (!suspect) update(x);              // 攻击期冻结学习，避免基线被污染
+        if (!suspect && !freezeLearning) update(x);  // 异常/攻击期冻结学习，避免基线被污染
         return alarm_;
     }
 
