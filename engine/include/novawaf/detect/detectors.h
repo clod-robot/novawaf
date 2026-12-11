@@ -9,6 +9,7 @@
 
 #include <cctype>
 #include <memory>
+#include <regex>
 #include <string>
 #include <vector>
 
@@ -48,11 +49,12 @@ public:
         for (auto& payload : req.collectPayloads()) {
             int layers = 0;
             std::string norm = Decoder::normalize(payload, &layers);
-            if (ac_.containsAny(norm)) {
-                // 二次确认：检测 SQL 语义结构
-                if (looksLikeSql(norm)) {
-                    return {Action::BLOCK, "SQLI-001", "SQLi", "SQL injection detected", norm};
-                }
+            bool acHit = ac_.containsAny(norm);
+            // 正则兜底：AC 未命中时用 \s+ 显式允许任意空白分隔关键字，
+            // 覆盖空白归一化在极端形态（混排控制字符、非 ASCII 空白）下未折叠干净的情况。
+            bool reHit = !acHit && std::regex_search(norm, sqlStrongRe());
+            if ((acHit && looksLikeSql(norm)) || reHit) {
+                return {Action::BLOCK, "SQLI-001", "SQLi", "SQL injection detected", norm};
             }
             // 多重 URL 编码：正常业务几乎不会二次编码，作为独立告警记录（仅记录不拦截）
             if (layers >= 2) {
@@ -64,6 +66,14 @@ public:
     }
 
 private:
+    // 高置信 SQL 结构正则：关键字间允许任意空白（\s+），编译一次全局复用
+    static const std::regex& sqlStrongRe() {
+        static const std::regex re(
+            R"(union\s+select|information_schema|sleep\s*\(|benchmark\s*\(|waitfor\s+delay|xp_cmdshell)",
+            std::regex::ECMAScript | std::regex::optimize);
+        return re;
+    }
+
     bool looksLikeSql(const std::string& s) {
         bool hasKw = s.find("select") != std::string::npos ||
                      s.find("union") != std::string::npos ||
