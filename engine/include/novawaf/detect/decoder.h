@@ -14,8 +14,10 @@ public:
     static constexpr int kMaxDepth = 5;
 
     // 归一化解码：返回解码后的字符串（尽量还原攻击原始形态）
-    static std::string normalize(const std::string& input) {
+    // urlLayers（可空）：输出实际发生的 URL 解码层数，>1 表示多重编码（正常业务极少见，可单独告警）
+    static std::string normalize(const std::string& input, int* urlLayers = nullptr) {
         std::string current = input;
+        int layers = 0;
         for (int i = 0; i < kMaxDepth; ++i) {
             std::string next;
             next.reserve(current.size());
@@ -23,7 +25,7 @@ public:
 
             // 1. URL decode
             std::string urlDecoded = urlDecode(current);
-            if (urlDecoded != current) { changed = true; }
+            if (urlDecoded != current) { changed = true; ++layers; }
             // 2. HTML entity decode
             std::string htmlDecoded = htmlEntityDecode(urlDecoded);
             if (htmlDecoded != urlDecoded) { changed = true; }
@@ -31,13 +33,17 @@ public:
             //      （对抗 0x3127... 十六进制编码、/**/ 注释替换空格、`ident` 反引号包裹等绕过）
             std::string sqlNorm = sqlNormalize(htmlDecoded);
             if (sqlNorm != htmlDecoded) { changed = true; }
+            // 2.6 空白归一化：换行/制表/回车/垂直制表/换页与连续空格 → 单个空格
+            //      （对抗 union%0aselect、union%09select 这类用控制空白拆散关键字的绕过）
+            std::string wsNorm = collapseWhitespace(sqlNorm);
+            if (wsNorm != sqlNorm) { changed = true; }
             // 3. Base64 检测解码（尝试）
-            std::string b64 = tryBase64Decode(sqlNorm);
-            if (!b64.empty() && b64 != sqlNorm) {
+            std::string b64 = tryBase64Decode(wsNorm);
+            if (!b64.empty() && b64 != wsNorm) {
                 next = b64;
                 changed = true;
             } else {
-                next = sqlNorm;
+                next = wsNorm;
             }
             // 4. 转小写归一（大小写绕过）
             toLowerInPlace(next);
@@ -46,7 +52,25 @@ public:
             current = next;
         }
         toLowerInPlace(current);  // 终态统一小写，防止大小写绕过
+        if (urlLayers) *urlLayers = layers;
         return current;
+    }
+
+    // 空白折叠：\t \n \r \v \f 与连续空格统一为单个空格。
+    // 只影响检测口径，不改动转发内容；O(n) 单次扫描，热路径无额外分配压力。
+    static std::string collapseWhitespace(const std::string& s) {
+        std::string out;
+        out.reserve(s.size());
+        bool prevSpace = false;
+        for (char c : s) {
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f') {
+                if (!prevSpace) { out.push_back(' '); prevSpace = true; }
+            } else {
+                out.push_back(c);
+                prevSpace = false;
+            }
+        }
+        return out;
     }
 
     static std::string urlDecode(const std::string& s) {

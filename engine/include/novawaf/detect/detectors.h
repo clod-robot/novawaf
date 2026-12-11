@@ -46,12 +46,18 @@ public:
 
     DetectionResult detect(const HttpRequest& req) override {
         for (auto& payload : req.collectPayloads()) {
-            std::string norm = Decoder::normalize(payload);
+            int layers = 0;
+            std::string norm = Decoder::normalize(payload, &layers);
             if (ac_.containsAny(norm)) {
                 // 二次确认：检测 SQL 语义结构
                 if (looksLikeSql(norm)) {
                     return {Action::BLOCK, "SQLI-001", "SQLi", "SQL injection detected", norm};
                 }
+            }
+            // 多重 URL 编码：正常业务几乎不会二次编码，作为独立告警记录（仅记录不拦截）
+            if (layers >= 2) {
+                return {Action::LOG, "SQLI-ENC", "SQLi",
+                        "multi-layer url encoding: " + std::to_string(layers) + " layers", norm};
             }
         }
         return {};
@@ -68,6 +74,11 @@ private:
         bool hasComment = s.find("--") != std::string::npos ||
                           s.find("/*") != std::string::npos ||
                           s.find("#") != std::string::npos;
+        // 高置信组合特征：union+select 语句、系统表探测，单凭其一即判定，
+        // 不再依赖等号/注释（否则 union select ... from 这类无等号注入会漏检）
+        if (s.find("union select") != std::string::npos ||
+            s.find("information_schema") != std::string::npos)
+            return true;
         // 永真注入：' or '1'='1  /  " or "1"="1  /  or 1=1  /  ' and '1'='1 及归一化还原形态
         bool tautology = (s.find("' or ") != std::string::npos ||
                           s.find("\" or ") != std::string::npos ||

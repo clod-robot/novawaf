@@ -73,6 +73,14 @@ static void test_decoder() {
     // base64: "PHNjcmlwdD4=" 是 "<script>" 的 base64
     std::string b64 = novawaf::Decoder::tryBase64Decode("PHNjcmlwdD4=");
     CHECK(b64.find("script") != std::string::npos, "base64 decode");
+    // 空白归一化：换行/Tab 拆散关键字必须还原为单个空格
+    CHECK(novawaf::Decoder::normalize("union%0aselect") == "union select", "newline collapse");
+    CHECK(novawaf::Decoder::normalize("union%09select") == "union select", "tab collapse");
+    CHECK(novawaf::Decoder::normalize("union%0d%0aselect") == "union select", "crlf collapse");
+    // 多重编码层数上报（双重编码=2 层）
+    int layers = 0;
+    novawaf::Decoder::normalize("%2527%2520or%25201%253d1", &layers);
+    CHECK(layers >= 2, "double url encode layers");
 }
 
 static void test_detectors() {
@@ -83,6 +91,26 @@ static void test_detectors() {
     auto r = sqli.detect(req);
     CHECK(r.isBlocked(), "sqli blocked");
     CHECK(r.category == "SQLi", "sqli category");
+
+    // 绕过复测：换行/Tab 分隔关键字、双重 URL 编码 均须命中
+    novawaf::HttpRequest nl;
+    nl.query = "id=1%20union%0aselect%20password%20from%20users";
+    CHECK(sqli.detect(nl).isBlocked(), "newline split sqli blocked");
+
+    novawaf::HttpRequest tb;
+    tb.query = "id=1%20union%09select%20password%20from%20users";
+    CHECK(sqli.detect(tb).isBlocked(), "tab split sqli blocked");
+
+    novawaf::HttpRequest dbl;
+    dbl.query = "id=%2527%2520or%25201%253d1--";
+    auto rd = sqli.detect(dbl);
+    CHECK(rd.action != novawaf::Action::PASS, "double url encode sqli detected");
+
+    // 纯双重编码但无攻击特征：只告警不拦截
+    novawaf::HttpRequest enc;
+    enc.query = "name=%2525hello";
+    auto re = sqli.detect(enc);
+    CHECK(!re.isBlocked(), "encoding alert must not block");
 
     novawaf::HttpRequest clean;
     clean.query = "q=hello+world";
