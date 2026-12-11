@@ -36,10 +36,13 @@ public class SettingsController {
     @PutMapping("/waf-mode")
     public Result<String> setWafMode(@RequestBody Map<String, Object> req) {
         String mode = String.valueOf(req.get("mode"));
-        waf.setWafMode(mode);
+        int affected = waf.setWafMode(mode);
         String by = UserContext.get() == null ? "system" : UserContext.get().getUsername();
         audit.record(by, "system", "设置全局防护模式", "PUT", null, 1, "wafMode=" + mode, 0);
-        return Result.ok("已切换到 " + mode + " 模式，引擎 2 秒内热生效");
+        String msg = "已切换到 " + mode + " 模式，引擎 2 秒内热生效";
+        if (affected > 0)
+            msg += "；另有 " + affected + " 个应用处于防护模式，全局关闭期间不会生效，单个应用需在全局开启后才能设为防护";
+        return Result.ok(msg);
     }
 
     /** 检测规则版本信息：版本号(单调递增)/规则条数/最近更新时间/规则集来源 */

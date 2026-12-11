@@ -27,7 +27,11 @@
         </div>
 
         <div class="badge-row">
-          <el-tag size="small" :type="modeType(a.mode)" effect="dark" round class="mode-tag" @click="openMode(a)">{{ a.mode || '防护' }}模式</el-tag>
+          <el-tooltip :disabled="!(globalOff && (a.mode || '防护') === '防护')"
+                      content="全局防护已关闭，该应用防护当前不生效" placement="top">
+            <el-tag size="small" :type="globalOff && (a.mode || '防护') === '防护' ? 'info' : modeType(a.mode)"
+                    effect="dark" round class="mode-tag" @click="openMode(a)">{{ a.mode || '防护' }}模式</el-tag>
+          </el-tooltip>
         </div>
 
         <div class="meta">
@@ -96,8 +100,13 @@
 
     <!-- 运行模式切换 -->
     <el-dialog v-model="modeShow" :title="'运行模式 · ' + (modeApp.name || modeApp.id)" width="560px" class="mecha-dialog" append-to-body>
+      <el-alert v-if="globalOff" type="warning" :closable="false" show-icon style="margin-bottom:12px"
+        title="全局防护已关闭，单个应用无法开启防护模式"
+        description="请先在「系统设置 → 全局防护模式」切换到 hidden 或 public，再回来开启应用防护。" />
       <div class="mode-cards">
-        <div v-for="m in modes" :key="m.val" class="mode-card" :class="{ active: selMode === m.val, [m.val]: true }" @click="selMode = m.val">
+        <div v-for="m in modes" :key="m.val" class="mode-card"
+             :class="{ active: selMode === m.val, [m.val]: true, disabled: m.val === 'protect' && globalOff }"
+             @click="pickMode(m)">
           <div class="mc-title">{{ m.label }}</div>
           <div class="mc-desc">{{ m.desc }}</div>
         </div>
@@ -136,9 +145,26 @@ const modes = [
   { val: 'maintenance', label: '维护模式', desc: '展示维护页面，任何人都将无法访问您的应用' }
 ]
 const LABEL2VAL = { '防护': 'protect', '观察': 'observe', '维护': 'maintenance' }
+// 全局防护关闭时不允许单应用开启防护（与后端校验一致，前端只做提前拦）
+const globalMode = ref('hidden')
+const globalOff = computed(() => globalMode.value === 'off')
+async function loadGlobalMode() {
+  try {
+    const m = await api.settingsWafModeGet()
+    globalMode.value = (m && m.mode) ? String(m.mode) : 'hidden'
+  } catch (e) { globalMode.value = 'hidden' }
+}
+function pickMode(m) {
+  if (m.val === 'protect' && globalOff.value) { ElMessage.warning('全局防护已关闭，无法开启应用防护'); return }
+  selMode.value = m.val
+}
 function modeType(m) { return m === '观察' ? 'warning' : m === '维护' ? 'danger' : 'success' }
 function openMode(a) { modeApp.value = a; selMode.value = LABEL2VAL[a.mode] || 'protect'; modeShow.value = true }
 async function saveMode() {
+  if (selMode.value === 'protect' && globalOff.value) {
+    ElMessage.warning('全局防护已关闭，无法开启应用防护模式')
+    return
+  }
   modeSaving.value = true
   try {
     await api.setAppMode(modeApp.value.id, selMode.value)
@@ -188,6 +214,7 @@ async function remove(a) {
 
 async function load() {
   try { list.value = await api.wafApps() } catch (e) { list.value = [] }
+  loadGlobalMode()
 }
 let timer = null, unregSession = null
 function stopTimer() { if (timer) { clearInterval(timer); timer = null } }
@@ -228,6 +255,8 @@ onBeforeUnmount(() => { stopTimer(); if (unregSession) { unregSession(); unregSe
 .mode-card.active.observe { border-color: #ffb020; box-shadow: 0 0 12px rgba(255,176,32,0.35); }
 .mode-card.active.maintenance { border-color: #ff4d6d; box-shadow: 0 0 12px rgba(255,77,109,0.35); }
 .mode-card:hover { transform: translateY(-2px); }
+.mode-card.disabled { opacity: .38; cursor: not-allowed; filter: grayscale(1); }
+.mode-card.disabled:hover { transform: none; }
 .meta { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
 .meta-line { display: flex; gap: 10px; }
 .meta-line .k { color: var(--muted); width: 36px; }

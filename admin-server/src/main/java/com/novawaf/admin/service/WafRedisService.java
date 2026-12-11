@@ -217,7 +217,11 @@ public class WafRedisService {
         app.put("upstreamPort", (int) port);
         app.put("statsEnabled", Boolean.TRUE.equals(req.get("statsEnabled")));
         app.put("loginUrl", normLoginUrl(req.get("loginUrl")));
-        app.put("mode", normMode(req.get("mode")));
+        String mode = normMode(req.get("mode"));
+        // 全局防护关闭且未显式指定模式时降为观察：否则默认 protect 会被拒，等于全局关闭期间无法新增应用
+        if ("off".equals(getWafMode()) && "protect".equals(mode) && !req.containsKey("mode")) mode = "observe";
+        assertProtectAllowed(mode);
+        app.put("mode", mode);
         app.put("default", false);
         list.add(app);
         persistApps(list);
@@ -227,6 +231,16 @@ public class WafRedisService {
     private String normMode(Object o) {
         String v = str(o);
         return ("observe".equals(v) || "maintenance".equals(v)) ? v : "protect";
+    }
+
+    /**
+     * 全局防护关闭(off)时禁止单应用开启防护：总开关优先。
+     * 若不拦截，会出现"应用显示防护模式、实际引擎全局观察不拦截"的误导状态。
+     */
+    private void assertProtectAllowed(String mode) {
+        if ("protect".equals(mode) && "off".equals(getWafMode()))
+            throw new BusinessException(400,
+                    "全局防护已关闭，单个应用无法开启防护模式；请先在「系统设置 → 全局防护模式」切换到 hidden/public");
     }
 
     /** 归一化登录页地址：允许空、http(s):// 绝对地址、以 / 开头的同源路径；其余一律拒绝 */
@@ -243,6 +257,7 @@ public class WafRedisService {
     @SuppressWarnings("unchecked")
     public synchronized void setAppMode(String id, String mode) {
         String m = normMode(mode);
+        assertProtectAllowed(m);
         List<Object> list = readApps();
         boolean found = false;
         for (Object o : list) {
@@ -293,7 +308,11 @@ public class WafRedisService {
             a.put("upstreamPort", (int) port);
             if (req.containsKey("statsEnabled")) a.put("statsEnabled", Boolean.TRUE.equals(req.get("statsEnabled")));
             if (req.containsKey("loginUrl")) a.put("loginUrl", normLoginUrl(req.get("loginUrl")));
-            if (req.containsKey("mode")) a.put("mode", normMode(req.get("mode")));
+            if (req.containsKey("mode")) {
+                String m2 = normMode(req.get("mode"));
+                assertProtectAllowed(m2);
+                a.put("mode", m2);
+            }
             found = true;
             break;
         }
@@ -601,12 +620,20 @@ public class WafRedisService {
         return ("public".equals(v) || "off".equals(v)) ? v : "hidden";
     }
 
-    /** 设置全局防护模式：hidden(开启且隐藏指纹)/public(开启且公开指纹)/off(关闭防护仅观察)。引擎热路径 2s 内生效。 */
-    public void setWafMode(String mode) {
+    /** 设置全局防护模式：hidden(开启且隐藏指纹)/public(开启且公开指纹)/off(关闭防护仅观察)。引擎热路径 2s 内生效。
+     *  @return 切到 off 时处于防护模式、将不再生效的应用数（其它模式返回 0） */
+    @SuppressWarnings("unchecked")
+    public int setWafMode(String mode) {
         String m = mode == null ? "" : mode.trim().toLowerCase();
         if (!m.equals("hidden") && !m.equals("public") && !m.equals("off"))
             throw new BusinessException(400, "非法模式: " + mode + " (可选 hidden/public/off)");
         redis.opsForValue().set("novawaf:wafmode", m);
+        if (!"off".equals(m)) return 0;
+        // 引擎全局 OFF 会强制 appMode=观察，此处统计受影响的防护应用，便于前端明确提示
+        int n = 0;
+        for (Object o : readApps())
+            if (o instanceof Map && "protect".equals(str(((Map<String, Object>) o).get("mode")))) n++;
+        return n;
     }
 
     /* ---------- 拟态防御（动态指纹/移动目标防御） ---------- */
