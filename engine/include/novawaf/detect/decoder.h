@@ -16,8 +16,9 @@ public:
     // 归一化解码：返回解码后的字符串（尽量还原攻击原始形态）
     // urlLayers（可空）：输出实际发生的 URL 解码层数，>1 表示多重编码（作为明确规避行为拦截）
     static std::string normalize(const std::string& input, int* urlLayers = nullptr) {
+        if (urlLayers) *urlLayers = urlDecodeLayers(input);
+
         std::string current = input;
-        int layers = 0;
         for (int i = 0; i < kMaxDepth; ++i) {
             std::string next;
             next.reserve(current.size());
@@ -25,7 +26,7 @@ public:
 
             // 1. URL decode
             std::string urlDecoded = urlDecode(current);
-            if (urlDecoded != current) { changed = true; ++layers; }
+            if (urlDecoded != current) { changed = true; }
             // 1.5 Unicode 兼容归一化（NFKC 实用子集）：全角 ASCII → 半角、各类 Unicode 空白 → 空格
             //      （对抗 ｕｎｉｏｎ ｓｅｌｅｃｔ 全角绕过、NBSP/U+3000 等非常规空白分隔）
             std::string uniNorm = unicodeNormalize(urlDecoded);
@@ -56,8 +57,43 @@ public:
             current = next;
         }
         toLowerInPlace(current);  // 终态统一小写，防止大小写绕过
-        if (urlLayers) *urlLayers = layers;
         return current;
+    }
+
+    // 轻量 URL 编码层数：最多 kMaxDepth 轮，仅判断连续 %xx 还原深度，
+    // 供检测流水线入口统一判定多重编码规避，避免每个检测器重复实现。
+    static int urlDecodeLayers(const std::string& input) {
+        std::string current = input;
+        int layers = 0;
+        for (int i = 0; i < kMaxDepth; ++i) {
+            std::string decoded = urlDecode(current);
+            if (decoded == current) break;
+            ++layers;
+            current = decoded;
+        }
+        return layers;
+    }
+
+    // SQL 分隔符词法等价：在完整 normalize 之后，把括号/引号/反引号等可充当关键字边界的
+    // 非空白分隔符折叠为空格，供 SQL 词法检测使用；不修改各检测器共享的原始归一化文本，
+    // 避免 exec(、sleep( 这类依赖括号的函数调用特征被破坏。
+    static std::string sqlSeparatorNormalize(const std::string& input) {
+        std::string normalized = normalize(input);
+        std::string out;
+        out.reserve(normalized.size());
+        for (char c : normalized) {
+            if (c == '`' || c == '\'' || c == '"' || c == '(' || c == ')' ||
+                c == '[' || c == ']' || c == '{' || c == '}' || c == ';') {
+                out.push_back(' ');
+            } else {
+                out.push_back(c);
+            }
+        }
+        std::string collapsed = collapseWhitespace(out);
+        size_t begin = collapsed.find_first_not_of(' ');
+        if (begin == std::string::npos) return "";
+        size_t end = collapsed.find_last_not_of(' ');
+        return collapsed.substr(begin, end - begin + 1);
     }
 
     // 空白折叠：\t \n \r \v \f 与连续空格统一为单个空格。

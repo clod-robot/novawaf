@@ -55,6 +55,12 @@ public:
 
     // 无锁检测入口：原子 load 一次 shared_ptr，期间检测器只读
     DetectionResult detect(const HttpRequest& req) {
+        // 统一规避行为判定：多重 URL 编码与具体攻击类别无关，先在流水线入口处置，
+        // 避免后续每个检测器各自实现 layers>=2 逻辑或遗漏。
+        if (isMultiLayerEncoding(req)) {
+            return {Action::BLOCK, "EVADE-001", "Evasion",
+                    "multi-layer url encoding detected", req.query};
+        }
         auto list = detectors_.load(std::memory_order_acquire);
         for (auto& d : *list) {
             DetectionResult r = d->detect(req);
@@ -68,6 +74,13 @@ public:
     }
 
 private:
+    static bool isMultiLayerEncoding(const HttpRequest& req) {
+        for (auto& payload : req.collectPayloads()) {
+            if (Decoder::urlDecodeLayers(payload) >= 2) return true;
+        }
+        return false;
+    }
+
     std::atomic<std::shared_ptr<DetectorList>> detectors_;
 };
 

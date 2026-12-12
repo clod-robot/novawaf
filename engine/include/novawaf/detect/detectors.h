@@ -47,16 +47,14 @@ public:
 
     DetectionResult detect(const HttpRequest& req) override {
         for (auto& payload : req.collectPayloads()) {
-            int layers = 0;
-            // 所有载荷走同一套规范化：URL 解码(多层) → Unicode NFKC → HTML → SQL 语义 → 空白折叠 → 小写
-            std::string norm = Decoder::normalize(payload, &layers);
-            if (isSqlInjection(norm)) {
+            // 所有载荷走同一套规范化：URL 解码(多层) → Unicode NFKC → HTML → SQL 语义 → 空白折叠 → 小写。
+            // 多重 URL 编码规避判定已提升到 DetectionPipeline 入口，SQL 检测器只负责攻击语义。
+            std::string norm = Decoder::normalize(payload);
+            // 额外生成"分隔符词法等价"副本，仅用于关键字相邻判定；原始 norm 仍保留括号，
+            // 保证 exec(、sleep( 等函数调用特征不被全局折叠破坏。
+            std::string lex = Decoder::sqlSeparatorNormalize(payload);
+            if (isSqlInjection(norm, lex)) {
                 return {Action::BLOCK, "SQLI-001", "SQLi", "SQL injection detected", norm};
-            }
-            // 多重 URL 编码是明确的规避行为：无论还原后是否命中已知攻击特征，均直接拦截。
-            if (layers >= 2) {
-                return {Action::BLOCK, "SQLI-ENC", "SQLi",
-                        "multi-layer url encoding: " + std::to_string(layers) + " layers", norm};
             }
         }
         return {};
@@ -64,11 +62,12 @@ public:
 
 private:
     // 统一判定：高置信 SQL 结构（正则）优先，其余走 AC 预筛 + 语义二次确认。
-    // 正则与 AC 使用同一份归一化文本，避免"不同规则各自规范化"导致的口径不一致。
-    bool isSqlInjection(const std::string& s) {
+    // 正则使用原始归一化文本 s，保留 exec(、sleep( 等函数括号；AC 预筛与关键字相邻
+    // 判定使用 lex，把括号/注释/反引号等分隔符折叠后命中 canonical 特征。
+    bool isSqlInjection(const std::string& s, const std::string& lex) {
         // 超长载荷跳过正则（防回溯放大），仅靠 AC + 语义判定
         if (s.size() <= 8192 && std::regex_search(s, sqlStrongRe())) return true;
-        return ac_.containsAny(s) && looksLikeSql(s);
+        return (ac_.containsAny(s) || ac_.containsAny(lex)) && looksLikeSql(s, lex);
     }
 
     // 高置信 SQL 结构：关键字之间允许任意空白（\s+），编译一次全局复用。
@@ -85,7 +84,32 @@ private:
         return re;
     }
 
-    bool looksLikeSql(const std::string& s) {
+    // SQL 词法切分：按非字母数字边界切词，分隔符全部丢弃。归一化文本已统一小写，
+    // 因此关键字比较只需区分完整 token，避免固定短语被括号/注释/空白变体拆散。
+    static void tokenizeKeywords(const std::string& s, std::vector<std::string>& tokens) {
+        std::string current;
+        for (unsigned char c : s) {
+            if (isalnum(c)) {
+                current.push_back(static_cast<char>(tolower(c)));
+            } else if (!current.empty()) {
+                tokens.push_back(current);
+                current.clear();
+            }
+        }
+        if (!current.empty()) tokens.push_back(current);
+    }
+
+    static bool hasAdjacentKeywords(const std::string& s, const char* first, const char* second) {
+        if (s.find(first) == std::string::npos) return false;
+        std::vector<std::string> tokens;
+        tokenizeKeywords(s, tokens);
+        for (size_t i = 1; i < tokens.size(); ++i) {
+            if (tokens[i - 1] == first && tokens[i] == second) return true;
+        }
+        return false;
+    }
+
+    bool looksLikeSql(const std::string& s, const std::string& lex) {
         bool hasKw = s.find("select") != std::string::npos ||
                      s.find("union") != std::string::npos ||
                      s.find("insert") != std::string::npos ||
@@ -96,8 +120,11 @@ private:
                           s.find("/*") != std::string::npos ||
                           s.find("#") != std::string::npos;
         // 高置信组合特征：union+select 语句、系统表探测，单凭其一即判定，
-        // 不再依赖等号/注释（否则 union select ... from 这类无等号注入会漏检）
-        if (s.find("union select") != std::string::npos ||
+        // 不再依赖等号/注释（否则 union select ... from 这类无等号注入会漏检）。
+        // union/select 不做固定短语匹配，而是按关键字边界切词；lex 已把括号、注释、
+        // 反引号等非字母数字分隔符折叠为空格，因此 union(select、union/**/(/**/select
+        // 与 union select 都会成为相邻 token。
+        if (hasAdjacentKeywords(lex, "union", "select") ||
             s.find("information_schema") != std::string::npos)
             return true;
         // 永真注入：' or '1'='1  /  " or "1"="1  /  or 1=1  /  ' and '1'='1 及归一化还原形态

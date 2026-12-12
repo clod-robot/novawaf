@@ -88,6 +88,12 @@ static void test_decoder() {
     CHECK(novawaf::Decoder::normalize("union%C2%A0select") == "union select", "nbsp collapse");
     CHECK(novawaf::Decoder::normalize("union%E3%80%80select") == "union select", "ideographic space collapse");
     CHECK(novawaf::Decoder::normalize("union%E2%80%89select") == "union select", "thin space collapse");
+    // SQL 分隔符词法等价：括号、注释块、反引号折叠为空格，再经空白折叠统一
+    CHECK(novawaf::Decoder::sqlSeparatorNormalize("union(select/**/password`from`users)") ==
+              "union select password from users",
+          "sql separators fold to whitespace");
+    CHECK(novawaf::Decoder::sqlSeparatorNormalize("union（select）") == "union select",
+          "fullwidth paren fold");
 }
 
 static void test_detectors() {
@@ -113,22 +119,43 @@ static void test_detectors() {
     auto rd = sqli.detect(dbl);
     CHECK(rd.action != novawaf::Action::PASS, "double url encode sqli detected");
 
-    // 多重 URL 编码属于明确的规避行为：即使还原后无已知攻击特征，也必须拦截而非仅告警
+    // 多重 URL 编码已提升到检测流水线入口作为统一规避行为判定；
+    // SQL 检测器只负责语义，不再单独处置编码规避。
     novawaf::HttpRequest enc;
     enc.query = "name=%2525hello";
     auto re = sqli.detect(enc);
-    CHECK(re.action == novawaf::Action::BLOCK, "multi-layer encoding blocked");
-    CHECK(re.ruleId == "SQLI-ENC", "multi-layer encoding rule id");
+    CHECK(!re.isBlocked(), "sql detector does not own evasion decision");
 
     // 单层 URL 编码不属于多重规避，正常参数不受影响
     novawaf::HttpRequest single;
     single.query = "name=%25hello";
     CHECK(!sqli.detect(single).isBlocked(), "single url encode remains allowed");
 
-    // 统一规范化后：exec 双重编码、全角关键字、NBSP 分隔 均须拦截
+    // 分隔符词法等价：括号、注释块、反引号等分隔符折叠后，union/select 必须落到同一词法序列
+    struct LexCase { const char* query; const char* label; };
+    LexCase lexCases[] = {
+        {"q=union(select password from users)", "paren union select"},
+        {"q=union(select(password)from users)", "paren around column"},
+        {"q=union/**/select/**/password/**/from/**/users", "comment delimiter"},
+        {"q=union/**/(/**/select/**/password/**/from/**/users/**/)", "comment+paren"},
+        {"q=union/*foo*/(select/*bar*/password/*baz*/from users)", "named comment+paren"},
+        {"q=union`select`password`from`users", "backtick delimiter"},
+        {"q=union(select(password)from(users))", "nested paren"},
+        {"q=1/**/union/**/(/**/select/**/1/**/)", "comment wrapped subquery"},
+        {"q=union%20(select%20password%20from%20users)", "space+paren"},
+        {"q=union((select((password))from((users))))", "deep nested paren"},
+    };
+    for (auto& c : lexCases) {
+        novawaf::HttpRequest r;
+        r.query = c.query;
+        CHECK(sqli.detect(r).isBlocked(), c.label);
+    }
+
+    // 统一规范化后：exec 双重编码由流水线入口的规避判定拦截；SQL 检测器不再重复实现 layers>=2。
     novawaf::HttpRequest ex;
     ex.query = "id=%2565%2578%2565%2563%2528%2527%2569%2564%2527%2529";
-    CHECK(sqli.detect(ex).isBlocked(), "exec double encode blocked");
+    novawaf::DetectionPipeline evasionPipe;
+    CHECK(evasionPipe.detect(ex).isBlocked(), "exec double encode blocked by evasion gate");
 
     novawaf::HttpRequest fw;
     fw.query = "q=%EF%BD%95%EF%BD%8E%EF%BD%89%EF%BD%8F%EF%BD%8E%20%EF%BD%93%EF%BD%85%EF%BD%8C%EF%BD%85%EF%BD%83%EF%BD%94%20%EF%BD%90%EF%BD%81%EF%BD%93%EF%BD%93";
@@ -204,10 +231,48 @@ static void test_pipeline() {
     auto r = pipe.detect(req);
     CHECK(r.isBlocked(), "pipeline blocks sqli");
 
+    novawaf::HttpRequest enc;
+    enc.query = "name=%2525hello";
+    auto er = pipe.detect(enc);
+    CHECK(er.isBlocked(), "pipeline blocks multi-layer encoding");
+    CHECK(er.ruleId == "EVADE-001", "evasion gate rule id");
+
     novawaf::HttpRequest clean;
     clean.path = "/index.html";
     clean.query = "name=tom";
     CHECK(!pipe.detect(clean).isBlocked(), "pipeline passes clean");
+}
+
+static void test_release_regression_gate() {
+    TEST("ReleaseRegressionGate");
+    novawaf::DetectionPipeline pipe;
+    struct Case { std::string query; std::string path; const char* label; };
+    std::vector<Case> cases = {
+        {"q=union(select password from users)", "", "paren union select"},
+        {"q=union(select(password)from users)", "", "paren around column"},
+        {"q=union/**/select/**/password/**/from/**/users", "", "comment delimiter"},
+        {"q=union/**/(/**/select/**/password/**/from/**/users/**/)", "", "comment+paren"},
+        {"q=union/*foo*/(select/*bar*/password/*baz*/from users)", "", "named comment+paren"},
+        {"q=union`select`password`from`users", "", "backtick delimiter"},
+        {"q=union(select(password)from(users))", "", "nested paren"},
+        {"q=1/**/union/**/(/**/select/**/1/**/)", "", "comment wrapped subquery"},
+        {"q=union%20(select%20password%20from%20users)", "", "space+paren"},
+        {"q=union((select((password))from((users))))", "", "deep nested paren"},
+        {"q=id=%2527%2520union%2520select%2520password%2520from%2520users", "", "double encoded union select"},
+        {"q=union%0aselect%09password%0d%0afrom users", "", "control whitespace split"},
+        {"q=%EF%BD%95%EF%BD%8E%EF%BD%89%EF%BD%8F%EF%BD%8E%20%EF%BD%93%EF%BD%85%EF%BD%8C%EF%BD%85%EF%BD%83%EF%BD%94%20%EF%BD%90%EF%BD%81%EF%BD%93%EF%BD%93", "", "fullwidth keyword"},
+        {"", "/download?file=%252e%252e%252fetc%252fpasswd", "double encoded path traversal"},
+    };
+    for (auto& c : cases) {
+        novawaf::HttpRequest req;
+        req.path = c.path;
+        req.query = c.query;
+        CHECK(pipe.detect(req).isBlocked(), c.label);
+    }
+    novawaf::HttpRequest clean;
+    clean.path = "/index.html";
+    clean.query = "name=tom";
+    CHECK(!pipe.detect(clean).isBlocked(), "release gate keeps clean traffic");
 }
 
 static void test_rate_limiter() {
@@ -1178,6 +1243,7 @@ int main() {
     test_custom_rules();
     test_detectors();
     test_pipeline();
+    test_release_regression_gate();
     test_rate_limiter();
     test_adaptive_freeze();
     test_http_parser();
