@@ -58,7 +58,7 @@ private:
         const char* rh = std::getenv("NOVA_REDIS_HOST");
         if (!rh || !*rh) return;
         int port = std::getenv("NOVA_REDIS_PORT") ? std::atoi(std::getenv("NOVA_REDIS_PORT")) : 6379;
-        const char* pass = std::getenv("NOVA_REDIS_PASS");
+        const char* pass = redisPassword();
         int db = std::getenv("NOVA_REDIS_DB") ? std::atoi(std::getenv("NOVA_REDIS_DB")) : 0;
         RedisClient r;
         if (!r.connect(rh, port, pass ? pass : "", db, 300)) return;  // 300ms 超时，绝不拖累热路径

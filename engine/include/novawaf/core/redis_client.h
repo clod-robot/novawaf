@@ -7,6 +7,8 @@
 //   * 与 Redis 通信应为内网；生产须配密码 + 绑定受信地址。
 #pragma once
 
+#include "novawaf/core/secrets.h"
+
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>

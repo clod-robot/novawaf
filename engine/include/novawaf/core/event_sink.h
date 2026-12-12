@@ -133,7 +133,7 @@ private:
         RedisClient r;
         const char* h = std::getenv("NOVA_REDIS_HOST");
         int port = std::getenv("NOVA_REDIS_PORT") ? std::atoi(std::getenv("NOVA_REDIS_PORT")) : 6379;
-        const char* pass = std::getenv("NOVA_REDIS_PASS");
+        const char* pass = redisPassword();
         int db = std::getenv("NOVA_REDIS_DB") ? std::atoi(std::getenv("NOVA_REDIS_DB")) : 0;
         if (!r.connect(h ? h : "", port, pass ? pass : "", db)) {
             // 连接失败：保留事件与增量到下次重试，不崩溃

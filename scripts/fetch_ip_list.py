@@ -31,6 +31,8 @@ import socket
 import sys
 import urllib.request
 
+from secrets_tool import get_secret
+
 MAX_BODY_BYTES = 32 * 1024 * 1024   # 32MB
 FETCH_TIMEOUT = 20                  # 秒
 KEY_RE = re.compile(r"^novawaf:ipgroup:\d{1,10}$")
@@ -195,7 +197,7 @@ def main(argv=None):
 
     host = os.environ.get("NOVA_REDIS_HOST", "127.0.0.1")
     port = int(os.environ.get("NOVA_REDIS_PORT", "6379"))
-    password = os.environ.get("NOVA_REDIS_PASS", "")
+    password = get_secret("NOVA_REDIS_PASS")
     db = int(os.environ.get("NOVA_REDIS_DB", "0"))
     cli = None
     try:

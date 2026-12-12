@@ -37,6 +37,8 @@ import socket
 import sys
 import time
 
+from secrets_tool import get_secret
+
 
 # ---------------- RESP 客户端（零依赖） ----------------
 class RespClient:
@@ -214,7 +216,7 @@ def main():
     ap.add_argument("-o", "--out", help="optional: also write local geoip.txt backup")
     ap.add_argument("--host", default=os.environ.get("REDIS_HOST", "127.0.0.1"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("REDIS_PORT", "6379")))
-    ap.add_argument("--pass", dest="password", default=os.environ.get("REDIS_PASS"))
+    ap.add_argument("--pass", dest="password", default=os.environ.get("REDIS_PASS") or get_secret("NOVA_REDIS_PASS"))
     ap.add_argument("--db", type=int, default=0)
     ap.add_argument("--no-redis", action="store_true",
                     help="convert + write local file only, do not touch Redis")

@@ -92,7 +92,7 @@ inline void redisGetEnvKey(const char* key, std::string& out) {
     const char* rh = std::getenv("NOVA_REDIS_HOST");
     if (!rh || !*rh) return;
     int port = std::getenv("NOVA_REDIS_PORT") ? std::atoi(std::getenv("NOVA_REDIS_PORT")) : 6379;
-    const char* pass = std::getenv("NOVA_REDIS_PASS");
+    const char* pass = redisPassword();
     int db = std::getenv("NOVA_REDIS_DB") ? std::atoi(std::getenv("NOVA_REDIS_DB")) : 0;
     RedisClient r;
     if (r.connect(rh, port, pass ? pass : "", db)) {
@@ -103,7 +103,7 @@ inline void redisSetEnvKey(const char* key, const std::string& val) {
     const char* rh = std::getenv("NOVA_REDIS_HOST");
     if (!rh || !*rh) return;
     int port = std::getenv("NOVA_REDIS_PORT") ? std::atoi(std::getenv("NOVA_REDIS_PORT")) : 6379;
-    const char* pass = std::getenv("NOVA_REDIS_PASS");
+    const char* pass = redisPassword();
     int db = std::getenv("NOVA_REDIS_DB") ? std::atoi(std::getenv("NOVA_REDIS_DB")) : 0;
     RedisClient r;
     if (r.connect(rh, port, pass ? pass : "", db)) r.set(key, val);

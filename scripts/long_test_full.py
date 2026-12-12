@@ -33,7 +33,7 @@ L4 远程压测基线（从 100.4 发，~60s）：
 参数（环境变量可覆盖）：
   WAF_HOST      被测服务器 IP，默认 127.0.0.1（本机测试 / localhost）
   WAF_ADMIN     管理员账号，默认 admin
-  WAF_PASSWORD  管理员密码，默认 Admin@2026
+  WAF_PASSWORD  管理员密码；缺省时从本机加密配置读取
   ENGINE_LOG    引擎日志路径，默认 /tmp/novawaf-engine.log
   REDIS_HOST / REDIS_PORT / REDIS_SOCKET
   MYSQL_HOST / MYSQL_USER / MYSQL_PASSWORD / MYSQL_DB
@@ -42,10 +42,12 @@ L4 远程压测基线（从 100.4 发，~60s）：
 import json, os, subprocess, sys, time, urllib.request, urllib.error, socket, struct, hashlib
 from datetime import datetime, timezone, timedelta
 
+from secrets_tool import get_secret
+
 WAF_HOST      = os.environ.get("WAF_HOST", "127.0.0.1")
 WAF_PORT      = int(os.environ.get("WAF_PORT", "18081"))   # 直连 admin-server；经 9000 时 /api 会被前端反代到业务应用，鉴权接口全 401
 ADMIN         = os.environ.get("WAF_ADMIN", "admin")
-PASSWORD      = os.environ.get("WAF_PASSWORD", "Admin@2026")
+PASSWORD      = os.environ.get("WAF_PASSWORD") or get_secret("NOVA_ADMIN_PASSWORD")
 ENGINE_LOG    = os.environ.get("ENGINE_LOG", "/tmp/novawaf-engine.log")
 LOG_PATH      = os.environ.get("LT_LOG", "/var/log/novawaf-longtest.log")
 REDIS_HOST    = os.environ.get("REDIS_HOST", "127.0.0.1")
@@ -53,7 +55,7 @@ REDIS_PORT    = int(os.environ.get("REDIS_PORT", "6379"))
 REDIS_SOCK    = os.environ.get("REDIS_SOCKET", "")        # 优先 unix socket
 REMOTE_HOST   = os.environ.get("REMOTE_HOST", "")          # L4 远程负载机 SSH（留空跳过 L4）
 REMOTE_USER   = os.environ.get("REMOTE_USER", "mao")
-REMOTE_PASS   = os.environ.get("REMOTE_PASS", "MAO5201314sm")
+REMOTE_PASS   = os.environ.get("REMOTE_PASS", "")
 REMOTE_TARGET = os.environ.get("REMOTE_TARGET", "")         # L4 从远程看到的被测 IP；空则用 WAF_HOST（注意 127.0.0.1 远程无效）
 LT_TAG        = os.environ.get("LT_TAG", "")                # 并发运行隔离标记：IP 组名后缀（双机同时跑时 A/B 各自隔离）
 
@@ -102,24 +104,12 @@ class RedisLite:
         else:
             self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             self.sock.connect((REDIS_HOST, REDIS_PORT))
-        # Redis 已加固 requirepass：密码取 env REDIS_PASSWORD，缺省时尝试从引擎 env 文件读
-        pw = os.environ.get("REDIS_PASSWORD", "") or self._pw_from_envfile()
+        # 优先使用显式测试变量，否则从本机加密配置读取。
+        pw = os.environ.get("REDIS_PASSWORD", "") or get_secret("NOVA_REDIS_PASS")
         if pw:
             self.send(["AUTH", "default", pw])
             if self.recv() != "OK":
                 raise RuntimeError("redis AUTH failed")
-
-    @staticmethod
-    def _pw_from_envfile():
-        for p in ("/etc/novawaf/novawaf.env",):
-            try:
-                for line in open(p):
-                    line = line.strip()
-                    if line.startswith("NOVA_REDIS_PASS="):
-                        return line.split("=", 1)[1].strip().strip('"').strip("'")
-            except Exception:
-                pass
-        return ""
 
     def send(self, cmd):
         if isinstance(cmd, (list, tuple)):

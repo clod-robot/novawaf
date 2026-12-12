@@ -45,6 +45,8 @@ import time
 from collections import Counter
 from datetime import datetime
 
+from secrets_tool import get_secret
+
 # ----------------------------- 阈值与常量 -----------------------------
 
 MIN_SAMPLES = 20          # 参与判定所需的最小访问样本数
@@ -625,7 +627,7 @@ def main(argv=None):
     ap.add_argument("--write-redis", action="store_true", help="把结果写入 Redis novawaf:deploy:nat")
     ap.add_argument("--redis-host", default=os.environ.get("NOVA_REDIS_HOST", "127.0.0.1"))
     ap.add_argument("--redis-port", type=int, default=int(os.environ.get("NOVA_REDIS_PORT", "6379")))
-    ap.add_argument("--redis-password", default=os.environ.get("NOVA_REDIS_PASSWORD", ""))
+    ap.add_argument("--redis-password", default=get_secret("NOVA_REDIS_PASSWORD"))
     ap.add_argument("--redis-db", type=int, default=int(os.environ.get("NOVA_REDIS_DB", "0")))
     ap.add_argument("--logs", action="append", default=[], help="显式指定 access.log 路径(可多次)")
     ap.add_argument("--out", default="", help="同时把 JSON 结果写入指定文件")

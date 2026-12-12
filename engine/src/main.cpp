@@ -20,7 +20,7 @@
 #include "novawaf/detect/ips_engine.h"
 
 // 引擎版本号：与仓库根 VERSION 文件一致，发版时同步更新
-#define NOVAWAF_VERSION "1.2.0-rc.16"
+#define NOVAWAF_VERSION "1.2.0-rc.17"
 #include "novawaf/detect/threat_intel.h"
 #include "novawaf/detect/ransomware_detector.h"
 #include "novawaf/av/clamav_client.h"
@@ -295,7 +295,7 @@ static std::vector<std::string> loadDataLines(const char* redisKey,
     const char* rh = getenv("NOVA_REDIS_HOST");
     if (rh && *rh) {
         int port = getenv("NOVA_REDIS_PORT") ? atoi(getenv("NOVA_REDIS_PORT")) : 6379;
-        const char* pass = getenv("NOVA_REDIS_PASS");
+        const char* pass = redisPassword();
         int db = getenv("NOVA_REDIS_DB") ? atoi(getenv("NOVA_REDIS_DB")) : 0;
         RedisClient r;
         if (r.connect(rh, port, pass ? pass : "", db)) {
@@ -2176,7 +2176,7 @@ int main(int argc, char** argv) {
         const char* rh = getenv("NOVA_REDIS_HOST");
         if (!rh || !*rh) return std::nullopt;
         int port = getenv("NOVA_REDIS_PORT") ? atoi(getenv("NOVA_REDIS_PORT")) : 6379;
-        const char* pass = getenv("NOVA_REDIS_PASS");
+        const char* pass = redisPassword();
         int db = getenv("NOVA_REDIS_DB") ? atoi(getenv("NOVA_REDIS_DB")) : 0;
         RedisClient r;
         if (!r.connect(rh, port, pass ? pass : "", db)) return std::nullopt;
@@ -2219,7 +2219,7 @@ int main(int argc, char** argv) {
         const char* rh = getenv("NOVA_REDIS_HOST");
         if (!rh || !*rh) return initial ? cvePatch->reload("") : (size_t)-1;
         int port = getenv("NOVA_REDIS_PORT") ? atoi(getenv("NOVA_REDIS_PORT")) : 6379;
-        const char* pass = getenv("NOVA_REDIS_PASS");
+        const char* pass = redisPassword();
         int db = getenv("NOVA_REDIS_DB") ? atoi(getenv("NOVA_REDIS_DB")) : 0;
         RedisClient r;
         if (!r.connect(rh, port, pass ? pass : "", db))
@@ -2246,7 +2246,7 @@ int main(int argc, char** argv) {
         const char* rh = getenv("NOVA_REDIS_HOST");
         if (!rh || !*rh) return initial ? regexPatch->reload("") : (size_t)-1;
         int port = getenv("NOVA_REDIS_PORT") ? atoi(getenv("NOVA_REDIS_PORT")) : 6379;
-        const char* pass = getenv("NOVA_REDIS_PASS");
+        const char* pass = redisPassword();
         int db = getenv("NOVA_REDIS_DB") ? atoi(getenv("NOVA_REDIS_DB")) : 0;
         RedisClient r;
         if (!r.connect(rh, port, pass ? pass : "", db))
@@ -2290,7 +2290,7 @@ int main(int argc, char** argv) {
             return IpsEngine::instance().moduleCount();
         }
         int port = getenv("NOVA_REDIS_PORT") ? atoi(getenv("NOVA_REDIS_PORT")) : 6379;
-        const char* pass = getenv("NOVA_REDIS_PASS");
+        const char* pass = redisPassword();
         int db = getenv("NOVA_REDIS_DB") ? atoi(getenv("NOVA_REDIS_DB")) : 0;
         RedisClient r;
         if (!r.connect(rh, port, pass ? pass : "", db)) return IpsEngine::instance().moduleCount();
@@ -2338,7 +2338,7 @@ int main(int argc, char** argv) {
         const char* rh = getenv("NOVA_REDIS_HOST");
         if (!rh || !*rh) { if (initial) applyApps(""); return; }
         int port = getenv("NOVA_REDIS_PORT") ? atoi(getenv("NOVA_REDIS_PORT")) : 6379;
-        const char* pass = getenv("NOVA_REDIS_PASS");
+        const char* pass = redisPassword();
         int db = getenv("NOVA_REDIS_DB") ? atoi(getenv("NOVA_REDIS_DB")) : 0;
         RedisClient r;
         if (!r.connect(rh, port, pass ? pass : "", db)) { if (initial) applyApps(""); return; }
@@ -2363,7 +2363,7 @@ int main(int argc, char** argv) {
         const char* rh = getenv("NOVA_REDIS_HOST");
         if (!rh || !*rh) return;
         int port = getenv("NOVA_REDIS_PORT") ? atoi(getenv("NOVA_REDIS_PORT")) : 6379;
-        const char* pass = getenv("NOVA_REDIS_PASS");
+        const char* pass = redisPassword();
         int db = getenv("NOVA_REDIS_DB") ? atoi(getenv("NOVA_REDIS_DB")) : 0;
         static std::string s_ver = "-";
         RedisClient r;
@@ -2398,7 +2398,7 @@ int main(int argc, char** argv) {
             return;
         }
         int port = getenv("NOVA_REDIS_PORT") ? atoi(getenv("NOVA_REDIS_PORT")) : 6379;
-        const char* pass = getenv("NOVA_REDIS_PASS");
+        const char* pass = redisPassword();
         int db = getenv("NOVA_REDIS_DB") ? atoi(getenv("NOVA_REDIS_DB")) : 0;
         static std::string s_ver = "-";
         RedisClient r;
@@ -2426,7 +2426,7 @@ int main(int argc, char** argv) {
         const char* rh = getenv("NOVA_REDIS_HOST");
         if (!rh || !*rh) return;
         int port = getenv("NOVA_REDIS_PORT") ? atoi(getenv("NOVA_REDIS_PORT")) : 6379;
-        const char* pass = getenv("NOVA_REDIS_PASS");
+        const char* pass = redisPassword();
         int db = getenv("NOVA_REDIS_DB") ? atoi(getenv("NOVA_REDIS_DB")) : 0;
         static std::string s_ver = "-";
         RedisClient r;
@@ -2455,7 +2455,7 @@ int main(int argc, char** argv) {
         const char* rh = getenv("NOVA_REDIS_HOST");
         if (!rh || !*rh) return;
         int port = getenv("NOVA_REDIS_PORT") ? atoi(getenv("NOVA_REDIS_PORT")) : 6379;
-        const char* pass = getenv("NOVA_REDIS_PASS");
+        const char* pass = redisPassword();
         int db = getenv("NOVA_REDIS_DB") ? atoi(getenv("NOVA_REDIS_DB")) : 0;
         static std::string s_ver = "-";
         RedisClient r;
@@ -2493,7 +2493,7 @@ int main(int argc, char** argv) {
             const char* rh = getenv("NOVA_REDIS_HOST");
             if (!rh || !*rh) continue;
             int port = getenv("NOVA_REDIS_PORT") ? atoi(getenv("NOVA_REDIS_PORT")) : 6379;
-            const char* pass = getenv("NOVA_REDIS_PASS");
+            const char* pass = redisPassword();
             int db = getenv("NOVA_REDIS_DB") ? atoi(getenv("NOVA_REDIS_DB")) : 0;
             auto floodVerdict = FloodGuard::instance().verdict();
             bool attackActive = floodVerdict.level >= 2;
@@ -2621,7 +2621,7 @@ int main(int argc, char** argv) {
         const char* rh = getenv("NOVA_REDIS_HOST");
         if (!rh || !*rh) return;
         int port = getenv("NOVA_REDIS_PORT") ? atoi(getenv("NOVA_REDIS_PORT")) : 6379;
-        const char* pass = getenv("NOVA_REDIS_PASS");
+        const char* pass = redisPassword();
         int db = getenv("NOVA_REDIS_DB") ? atoi(getenv("NOVA_REDIS_DB")) : 0;
         static std::string s_ver = "-";
         RedisClient r;
@@ -2697,7 +2697,7 @@ int main(int argc, char** argv) {
         const char* rh = getenv("NOVA_REDIS_HOST");
         if (!rh || !*rh) return;
         int port = getenv("NOVA_REDIS_PORT") ? std::atoi(getenv("NOVA_REDIS_PORT")) : 6379;
-        const char* pass = getenv("NOVA_REDIS_PASS");
+        const char* pass = redisPassword();
         int db = getenv("NOVA_REDIS_DB") ? std::atoi(getenv("NOVA_REDIS_DB")) : 0;
         RedisClient r;
         if (!r.connect(rh, port, pass ? pass : "", db)) return;
@@ -2803,7 +2803,7 @@ int main(int argc, char** argv) {
             auto traces = AgenticAiEngine::instance().drainTraces(200);
             if (!rh || !*rh) continue;
             int port = getenv("NOVA_REDIS_PORT") ? std::atoi(getenv("NOVA_REDIS_PORT")) : 6379;
-            const char* pass = getenv("NOVA_REDIS_PASS");
+            const char* pass = redisPassword();
             int db = getenv("NOVA_REDIS_DB") ? std::atoi(getenv("NOVA_REDIS_DB")) : 0;
             RedisClient r;
             if (!r.connect(rh, port, pass ? pass : "", db)) continue;

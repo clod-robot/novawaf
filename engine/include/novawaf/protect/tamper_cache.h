@@ -396,7 +396,7 @@ private:
         const char* h = std::getenv("NOVA_REDIS_HOST");
         if (!h || !*h) return false;
         int port = std::getenv("NOVA_REDIS_PORT") ? std::atoi(std::getenv("NOVA_REDIS_PORT")) : 6379;
-        const char* pass = std::getenv("NOVA_REDIS_PASS");
+        const char* pass = redisPassword();
         int db = std::getenv("NOVA_REDIS_DB") ? std::atoi(std::getenv("NOVA_REDIS_DB")) : 0;
         return r.connect(h, port, pass ? pass : "", db);
     }

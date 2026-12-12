@@ -32,6 +32,8 @@ import time
 import urllib.request
 import urllib.error
 
+from secrets_tool import get_secret
+
 IOC_KEY = "novawaf:ioc"
 META_KEY = "novawaf:meta"
 FEED_PREFIX = "feed:"
@@ -266,7 +268,7 @@ def main():
     ap = argparse.ArgumentParser(description="NovaWAF threat intel feed puller")
     ap.add_argument("--host", default=os.environ.get("REDIS_HOST", "127.0.0.1"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("REDIS_PORT", "6379")))
-    ap.add_argument("--pass", dest="password", default=os.environ.get("REDIS_PASS"))
+    ap.add_argument("--pass", dest="password", default=os.environ.get("REDIS_PASS") or get_secret("NOVA_REDIS_PASS"))
     ap.add_argument("--db", type=int, default=0)
     ap.add_argument("--timeout", type=int, default=15)
     ap.add_argument("--confidence", type=int, default=90, help="AbuseIPDB confidenceMinimum")

@@ -14,7 +14,7 @@ spring:
   datasource:
     url: jdbc:mysql://${NOVA_MYSQL_HOST:127.0.0.1}:${NOVA_MYSQL_PORT:3306}/${NOVA_MYSQL_DB:novawaf_admin}?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
     username: ${NOVA_MYSQL_USER:novawaf}
-    password: ${NOVA_MYSQL_PASSWORD:CHANGE-ME}
+    password: ${NOVA_MYSQL_PASSWORD}
     driver-class-name: com.mysql.cj.jdbc.Driver
     hikari:
       maximum-pool-size: 20
@@ -37,12 +37,12 @@ mybatis:
 # 业务配置
 nova:
   jwt:
-    # 生产必须用环境变量覆盖: NOVA_JWT_SECRET
-    secret: ${NOVA_JWT_SECRET:CHANGE-ME-please-set-NOVA_JWT_SECRET-at-least-32-chars}
+    # 生产由 SecretsEnvironmentPostProcessor 从本机加密文件注入
+    secret: ${NOVA_JWT_SECRET}
     expire-minutes: 120
   admin:
     # 启动时若 admin 密码哈希不符则重置为此密码(仅首次/哈希不一致时生效)
-    init-password: ${NOVA_ADMIN_PASSWORD:Admin@2026}
+    init-password: ${NOVA_ADMIN_PASSWORD}
   security:
     # 登录防爆破: IP 5次/5分钟 锁15分钟; 账号 10次/5分钟 锁30分钟
     ip-fail-max: 5

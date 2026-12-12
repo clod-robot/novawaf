@@ -25,9 +25,11 @@ import subprocess
 import sys
 import time
 
+from secrets_tool import get_secret
+
 REDIS_HOST = os.getenv("NOVA_REDIS_HOST", "127.0.0.1")
 REDIS_PORT = int(os.getenv("NOVA_REDIS_PORT", "6379"))
-REDIS_PASS = os.getenv("NOVA_REDIS_PASS", "")
+REDIS_PASS = get_secret("NOVA_REDIS_PASS")
 REDIS_DB = int(os.getenv("NOVA_REDIS_DB", "0"))
 QUEUE = "novawaf:fw:ban"
 TTL = int(os.getenv("NOVA_FW_BAN_TTL", "3600"))

@@ -28,6 +28,8 @@ import socket
 import sys
 import time
 
+from secrets_tool import get_secret
+
 
 class RespClient:
     """极简 RESP 客户端：仅实现本脚本需要的命令。"""
@@ -127,7 +129,7 @@ def main():
     ap = argparse.ArgumentParser(description="Push NovaWAF data files into Redis")
     ap.add_argument("--host", default=os.environ.get("REDIS_HOST", "127.0.0.1"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("REDIS_PORT", "6379")))
-    ap.add_argument("--pass", dest="password", default=os.environ.get("REDIS_PASS"))
+    ap.add_argument("--pass", dest="password", default=os.environ.get("REDIS_PASS") or get_secret("NOVA_REDIS_PASS"))
     ap.add_argument("--db", type=int, default=0)
     ap.add_argument("--geoip", help="path to geoip.txt")
     ap.add_argument("--ioc", help="path to ioc.txt")

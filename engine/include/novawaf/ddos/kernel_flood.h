@@ -223,7 +223,7 @@ private:
             if (redisWanted) {
                 if (!connected && now - lastConnTry > 5000) {
                     lastConnTry = now;
-                    const char* pass = std::getenv("NOVA_REDIS_PASS");
+                    const char* pass = redisPassword();
                     const int port = std::getenv("NOVA_REDIS_PORT") ? std::atoi(std::getenv("NOVA_REDIS_PORT")) : 6379;
                     const int db = std::getenv("NOVA_REDIS_DB") ? std::atoi(std::getenv("NOVA_REDIS_DB")) : 0;
                     connected = r.connect(rh, port, pass ? pass : "", db, 500);
