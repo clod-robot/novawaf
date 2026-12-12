@@ -209,6 +209,28 @@ static void test_detectors() {
     fp4.query = "q=cats and dogs";
     CHECK(!sqli.detect(fp4).isBlocked(), "and + plain word not flagged");
 
+    // 收敛条件（两档取其一即拦截，否则视为自然语言）：
+    //   ① 运算符左侧紧邻值闭合上下文（数字/引号/右括号/分号）；
+    //   ② 函数调用参数区含 SQL 特征（引号、比较运算符、SQL 关键字、注释）。
+    struct ConvCase { const char* query; bool block; const char* label; };
+    ConvCase conv[] = {
+        {"q=black or white(1)", false, "natural language func-like not flagged"},
+        {"q=cats and dogs(2)", false, "natural language and func-like not flagged"},
+        {"q=red or blue(3)", false, "natural language or func-like not flagged"},
+        {"q=east or west(4)", false, "natural language direction func-like"},
+        {"q=x' or myfunc(2)", true, "quote-left logic func"},
+        {"q=1) or myfunc(2)", true, "paren-left logic func"},
+        {"q=1; or myfunc(2)", true, "semicolon-left logic func"},
+        {"q=admin or myfunc(select 1)", true, "sql feature inside args"},
+        {"q=1 or myfunc('a')", true, "quoted arg literal"},
+        {"q=1 and myfunc(a=b)", true, "comparison inside args"},
+    };
+    for (auto& c : conv) {
+        novawaf::HttpRequest r;
+        r.query = c.query;
+        CHECK(sqli.detect(r).isBlocked() == c.block, c.label);
+    }
+
     // 统一规范化后：exec 双重编码由流水线入口的规避判定拦截；SQL 检测器不再重复实现 layers>=2。
     novawaf::HttpRequest ex;
     ex.query = "id=%2565%2578%2565%2563%2528%2527%2569%2564%2527%2529";
@@ -386,6 +408,10 @@ static void test_evasion_gate() {
     novawaf::HttpRequest b5;
     b5.query = "t=2024-01-01T00:00:00%2B08:00";
     CHECK(!pipe.detect(b5).isBlocked(), "timezone offset %2B is not multi-layer evasion");
+    // 收敛：自然语言"逻辑词 + 单词(数字)"不得被结构性函数调用规则误伤
+    novawaf::HttpRequest b6;
+    b6.query = "q=black or white(1)";
+    CHECK(!pipe.detect(b6).isBlocked(), "natural language func-like not blocked");
 }
 
 static void test_rate_limiter() {

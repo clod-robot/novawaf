@@ -142,12 +142,14 @@ public:
         return cur;
     }
 
-    // 逻辑运算符 + 任意函数调用：结构判定，不依赖函数名黑名单。
-    // 归一化文本中若 or/and/xor/not 之后（允许任意非字母数字分隔符）紧跟一个标识符、
-    // 且该标识符之后立即是 '('，说明逻辑运算符右侧是函数调用表达式。
-    // sleep()/benchmark()/pg_sleep()/exists()/ascii()/substr() 乃至任意自定义函数
-    // 都命中同一结构——换函数名不会失效（黑名单式覆盖的死角）。
-    // 普通英文表达（"black or white"、"cats and dogs"）因标识符后不跟 '(' 而不命中。
+    // 逻辑运算符 + 函数调用：结构判定（关键字后紧跟 <identifier> + '('），
+    // 不依赖 sleep()/benchmark()/exists() 等函数名黑名单，换名同样命中。
+    // 结构命中后再做两档收敛，避免把自然语言当注入：
+    //   ① 运算符左侧紧邻"值闭合"上下文（数字/引号/右括号/分号）——
+    //      "1 or f(1)"、") or f(1)"、"x' or f(1)" 这类真实注入的典型形态；
+    //   ② 参数区含 SQL 特征（引号串、比较运算符、SQL 关键字、注释）——
+    //      "admin or f(select 1)" 即使左邻是单词也能判定。
+    // 两档皆不满足时（如 "black or white(1)"）按自然语言放行，收敛误报面。
     static bool hasLogicFunctionCall(const std::string& normalized) {
         size_t n = normalized.size();
         size_t i = 0;
@@ -165,12 +167,51 @@ public:
                              normalized[p] == '_' || normalized[p] == '$')) ++p;
             // 函数名后必须是 '('（中间只允许分隔符；遇到新标识符说明不是直接调用）
             size_t q = p;
-            bool call = false;
             while (q < n && !isalnum(static_cast<unsigned char>(normalized[q]))) {
-                if (normalized[q] == '(') { call = true; break; }
+                if (normalized[q] == '(') break;
                 ++q;
             }
-            if (call) return true;
+            if (q >= n || normalized[q] != '(') continue;
+            if (isValueClosureLeft(normalized, start) ||
+                hasSqlArgFeature(normalized, q))
+                return true;
+        }
+        return false;
+    }
+
+    // 运算符左侧（跳过空白）是否为值闭合字符：数字/引号/右括号/右方括号/右花括号/分号
+    static bool isValueClosureLeft(const std::string& s, size_t opStart) {
+        size_t b = opStart;
+        while (b > 0 && isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+        if (b == 0) return false;
+        char c = s[b - 1];
+        return isdigit(static_cast<unsigned char>(c)) || c == '\'' || c == '"' ||
+               c == ')' || c == ']' || c == '}' || c == ';';
+    }
+
+    // 参数区 SQL 特征：引号字符串、比较运算符、SQL 关键字 token、SQL 注释
+    static bool hasSqlArgFeature(const std::string& s, size_t openParen) {
+        size_t n = s.size();
+        size_t depth = 0, argEnd = n;
+        for (size_t k = openParen; k < n; ++k) {
+            if (s[k] == '(') ++depth;
+            else if (s[k] == ')') {
+                if (depth == 1) { argEnd = k; break; }
+                --depth;
+            }
+        }
+        std::string arg = s.substr(openParen + 1, argEnd > openParen + 1 ? argEnd - openParen - 1 : 0);
+        if (arg.find('\'') != std::string::npos || arg.find('"') != std::string::npos) return true;
+        if (arg.find('=') != std::string::npos || arg.find('<') != std::string::npos ||
+            arg.find('>') != std::string::npos) return true;
+        if (arg.find("--") != std::string::npos || arg.find("/*") != std::string::npos) return true;
+        std::vector<std::string> toks;
+        tokenizeLex(arg, toks);
+        for (auto& t : toks) {
+            if (t == "select" || t == "from" || t == "where" || t == "union" ||
+                t == "and" || t == "or" || t == "xor" || t == "not" ||
+                t == "information_schema" || t == "sleep" || t == "benchmark")
+                return true;
         }
         return false;
     }
