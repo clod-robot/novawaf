@@ -25,8 +25,8 @@ public:
             next.reserve(current.size());
             bool changed = false;
 
-            // 1. URL decode
-            std::string urlDecoded = urlDecode(current);
+            // 1. URL decode（`+`→空格 仅首轮，避免把 %2B 还原出的字面加号误吞）
+            std::string urlDecoded = urlDecodeOnce(current, i == 0);
             if (urlDecoded != current) { changed = true; }
             // 1.5 Unicode 兼容归一化（NFKC 实用子集）：全角 ASCII → 半角、各类 Unicode 空白 → 空格
             //      （对抗 ｕｎｉｏｎ ｓｅｌｅｃｔ 全角绕过、NBSP/U+3000 等非常规空白分隔）
@@ -61,18 +61,30 @@ public:
         return current;
     }
 
-    // 轻量 URL 编码层数：最多 kMaxDepth 轮，仅判断连续 %xx 还原深度，
-    // 供检测流水线入口统一判定多重编码规避，避免每个检测器重复实现。
+    // 轻量 URL 编码层数：只统计"真正的 %xx 还原"次数（最多 kMaxDepth 轮），
+    // 供检测流水线入口统一判定多重编码规避。
+    // 关键：`+`→空格 属于 application/x-www-form-urlencoded 的空格语义，不是编码层。
+    // 若把它计入层数，`%2B`（字面加号，常见于 base64 与 `+08:00` 时区偏移）会被
+    // 误判为双重编码直接 403——这是必须守住的误报边界。
     static int urlDecodeLayers(const std::string& input) {
         std::string current = input;
         int layers = 0;
         for (int i = 0; i < kMaxDepth; ++i) {
-            std::string decoded = urlDecode(current);
+            if (!hasPercentEscape(current)) break;
+            std::string decoded = urlDecodeOnce(current, i == 0);
             if (decoded == current) break;
             ++layers;
             current = decoded;
         }
         return layers;
+    }
+
+    // 是否含真正的 %xx 转义（区分"编码层"与 `+`→空格 的表单语义）
+    static bool hasPercentEscape(const std::string& s) {
+        for (size_t i = 0; i + 2 < s.size(); ++i) {
+            if (s[i] == '%' && isHex(s[i + 1]) && isHex(s[i + 2])) return true;
+        }
+        return false;
     }
 
     // SQL 分隔符词法等价：在完整 normalize 之后，把括号/引号/反引号等可充当关键字边界的
@@ -122,12 +134,45 @@ public:
     static std::string evasionNormalize(const std::string& input) {
         std::string cur = input;
         for (int i = 0; i < kMaxDepth; ++i) {
-            std::string next = unicodeNormalize(urlDecode(cur));
+            std::string next = unicodeNormalize(urlDecodeOnce(cur, i == 0));
             toLowerInPlace(next);
             if (next == cur) break;
             cur = next;
         }
         return cur;
+    }
+
+    // 逻辑运算符 + 任意函数调用：结构判定，不依赖函数名黑名单。
+    // 归一化文本中若 or/and/xor/not 之后（允许任意非字母数字分隔符）紧跟一个标识符、
+    // 且该标识符之后立即是 '('，说明逻辑运算符右侧是函数调用表达式。
+    // sleep()/benchmark()/pg_sleep()/exists()/ascii()/substr() 乃至任意自定义函数
+    // 都命中同一结构——换函数名不会失效（黑名单式覆盖的死角）。
+    // 普通英文表达（"black or white"、"cats and dogs"）因标识符后不跟 '(' 而不命中。
+    static bool hasLogicFunctionCall(const std::string& normalized) {
+        size_t n = normalized.size();
+        size_t i = 0;
+        while (i < n) {
+            if (!isalnum(static_cast<unsigned char>(normalized[i]))) { ++i; continue; }
+            size_t start = i;
+            while (i < n && isalnum(static_cast<unsigned char>(normalized[i]))) ++i;
+            std::string tok = normalized.substr(start, i - start);
+            if (tok != "or" && tok != "and" && tok != "xor" && tok != "not") continue;
+            // 跳过运算符后的分隔符，读取一个函数名（必须字母开头）
+            size_t p = i;
+            while (p < n && !isalnum(static_cast<unsigned char>(normalized[p]))) ++p;
+            if (p >= n || !isalpha(static_cast<unsigned char>(normalized[p]))) continue;
+            while (p < n && (isalnum(static_cast<unsigned char>(normalized[p])) ||
+                             normalized[p] == '_' || normalized[p] == '$')) ++p;
+            // 函数名后必须是 '('（中间只允许分隔符；遇到新标识符说明不是直接调用）
+            size_t q = p;
+            bool call = false;
+            while (q < n && !isalnum(static_cast<unsigned char>(normalized[q]))) {
+                if (normalized[q] == '(') { call = true; break; }
+                ++q;
+            }
+            if (call) return true;
+        }
+        return false;
     }
 
     // "关键字紧邻分隔符"规避集合：括号/方括号/花括号/反引号/引号/分号。
@@ -234,14 +279,18 @@ public:
         return out;
     }
 
-    static std::string urlDecode(const std::string& s) {
+    static std::string urlDecode(const std::string& s) { return urlDecodeOnce(s, true); }
+
+    // 单轮 URL 解码。plusAsSpace 仅首轮为 true：`+`→空格 只对原始输入生效，
+    // 避免 `%2B` 还原出的字面加号在下一轮被当成空格吞掉（`a%2Bb` 必须保持 `a+b`）。
+    static std::string urlDecodeOnce(const std::string& s, bool plusAsSpace) {
         std::string out;
         out.reserve(s.size());
         for (size_t i = 0; i < s.size(); ++i) {
             if (s[i] == '%' && i + 2 < s.size() && isHex(s[i + 1]) && isHex(s[i + 2])) {
                 out.push_back(static_cast<char>(hexVal(s[i + 1]) * 16 + hexVal(s[i + 2])));
                 i += 2;
-            } else if (s[i] == '+') {
+            } else if (plusAsSpace && s[i] == '+') {
                 out.push_back(' ');
             } else {
                 out.push_back(s[i]);

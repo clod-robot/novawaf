@@ -152,6 +152,9 @@ private:
             return true;
         // 逻辑永真：or/and/xor/not/||/&& 后接表达式，覆盖全部二元逻辑关键字的分隔符变体。
         if (hasLogicTautology(lex)) return true;
+        // 逻辑运算符 + 任意函数调用：结构判定（or/and/xor/not 后紧跟 <函数名>( ），
+        // 任意函数名都命中，不依赖 sleep()/benchmark()/exists() 等黑名单。
+        if (Decoder::hasLogicFunctionCall(s)) return true;
         bool timeBased = s.find("sleep(") != std::string::npos ||
                          s.find("benchmark(") != std::string::npos ||
                          s.find("waitfor delay") != std::string::npos;

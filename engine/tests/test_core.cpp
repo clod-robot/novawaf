@@ -94,6 +94,13 @@ static void test_decoder() {
           "sql separators fold to whitespace");
     CHECK(novawaf::Decoder::sqlSeparatorNormalize("union（select）") == "union select",
           "fullwidth paren fold");
+    // 编码层数必须只统计真正的 %xx 还原：`+`→空格 是表单空格语义，不是编码层。
+    // 否则任何含 %2B（字面加号，常见于 base64、时区偏移 +08:00）的参数都会被误判多重编码。
+    CHECK(novawaf::Decoder::urlDecodeLayers("a%2Bb") == 1, "%2B counts one layer only");
+    CHECK(novawaf::Decoder::urlDecodeLayers("a+b") == 0, "plain plus is not a layer");
+    CHECK(novawaf::Decoder::urlDecodeLayers("a b") == 0, "plain space is not a layer");
+    CHECK(novawaf::Decoder::urlDecodeLayers("%2525") == 2, "double percent still two layers");
+    CHECK(novawaf::Decoder::normalize("a%2Bb") == "a+b", "%2B keeps literal plus");
 }
 
 static void test_detectors() {
@@ -179,6 +186,28 @@ static void test_detectors() {
     novawaf::HttpRequest fp2;
     fp2.query = "q=command and control";
     CHECK(!sqli.detect(fp2).isBlocked(), "and followed by word not tautology");
+    // 逻辑运算符 + 任意函数调用：结构判定（关键字后紧跟 <identifier> + '('），
+    // 不依赖 sleep()/benchmark()/exists() 等函数名黑名单，换名同样命中。
+    LogicCase funcCases[] = {
+        {"q=1 or myfunc(1)", "or arbitrary func"},
+        {"q=1 or zzz(1,2)", "or unknown func with args"},
+        {"q=1 and pgsleep(5)", "and arbitrary sleep-like func"},
+        {"q=1 or/**/myfunc/**/(1)", "or comment-wrapped func"},
+        {"q=1 or（myfunc（1））", "or fullwidth paren func"},
+        {"q=1 xor myfunc(1)", "xor arbitrary func"},
+    };
+    for (auto& c : funcCases) {
+        novawaf::HttpRequest r;
+        r.query = c.query;
+        CHECK(sqli.detect(r).isBlocked(), c.label);
+    }
+    // 普通英文表达（逻辑词后接普通单词，非函数调用）不得误报
+    novawaf::HttpRequest fp3;
+    fp3.query = "q=black or white";
+    CHECK(!sqli.detect(fp3).isBlocked(), "or + plain word not flagged");
+    novawaf::HttpRequest fp4;
+    fp4.query = "q=cats and dogs";
+    CHECK(!sqli.detect(fp4).isBlocked(), "and + plain word not flagged");
 
     // 统一规范化后：exec 双重编码由流水线入口的规避判定拦截；SQL 检测器不再重复实现 layers>=2。
     novawaf::HttpRequest ex;
@@ -291,6 +320,8 @@ static void test_release_regression_gate() {
         {"q=1 or/**/1=1", "", "or comment split"},
         {"q=1||1", "", "double pipe tautology"},
         {"q=1 and(1=1)", "", "and glued paren"},
+        {"q=1 or myfunc(1)", "", "or arbitrary function call"},
+        {"q=1 and pgsleep(5)", "", "and arbitrary function call"},
         {"q=id=%2527%2520union%2520select%2520password%2520from%2520users", "", "double encoded union select"},
         {"q=union%0aselect%09password%0d%0afrom users", "", "control whitespace split"},
         {"q=%EF%BD%95%EF%BD%8E%EF%BD%89%EF%BD%8F%EF%BD%8E%20%EF%BD%93%EF%BD%85%EF%BD%8C%EF%BD%85%EF%BD%83%EF%BD%94%20%EF%BD%90%EF%BD%81%EF%BD%93%EF%BD%93", "", "fullwidth keyword"},
@@ -306,6 +337,13 @@ static void test_release_regression_gate() {
     clean.path = "/index.html";
     clean.query = "name=tom";
     CHECK(!pipe.detect(clean).isBlocked(), "release gate keeps clean traffic");
+    // 门禁同样守住 %2B 误报边界：字面加号是常见正常参数，不得被判编码规避
+    novawaf::HttpRequest plus1;
+    plus1.query = "token=abc%2Bdef";
+    CHECK(!pipe.detect(plus1).isBlocked(), "release gate keeps %2B literal plus");
+    novawaf::HttpRequest plus2;
+    plus2.query = "t=2024-01-01T00:00:00%2B08:00";
+    CHECK(!pipe.detect(plus2).isBlocked(), "release gate keeps %2B timezone offset");
 }
 
 static void test_evasion_gate() {
@@ -341,6 +379,13 @@ static void test_evasion_gate() {
     novawaf::HttpRequest b3;
     b3.query = "q=where name";
     CHECK(!pipe.detect(b3).isBlocked(), "benign where phrase not evasion");
+    // %2B（字面加号）只是单层百分号解码，不得被当成多重编码规避（rc.20 误报回归）
+    novawaf::HttpRequest b4;
+    b4.query = "token=abc%2Bdef";
+    CHECK(!pipe.detect(b4).isBlocked(), "literal plus %2B is not multi-layer evasion");
+    novawaf::HttpRequest b5;
+    b5.query = "t=2024-01-01T00:00:00%2B08:00";
+    CHECK(!pipe.detect(b5).isBlocked(), "timezone offset %2B is not multi-layer evasion");
 }
 
 static void test_rate_limiter() {
