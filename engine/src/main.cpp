@@ -20,7 +20,7 @@
 #include "novawaf/detect/ips_engine.h"
 
 // 引擎版本号：与仓库根 VERSION 文件一致，发版时同步更新
-#define NOVAWAF_VERSION "1.2.0-rc.22"
+#define NOVAWAF_VERSION "1.2.0-rc.23"
 #include "novawaf/detect/threat_intel.h"
 #include "novawaf/detect/ransomware_detector.h"
 #include "novawaf/av/clamav_client.h"
@@ -28,6 +28,7 @@
 #include "novawaf/av/magic_detector.h"
 #include "novawaf/av/external_intel.h"
 #include "novawaf/fw/fw_ban.h"
+#include "novawaf/fw/auth_session.h"
 #include "novawaf/protect/cc_guard.h"
 #include "novawaf/protect/behavior_guard.h"
 #include "novawaf/protect/bot_guard.h"
@@ -1740,7 +1741,9 @@ static void reactorLoop(int listenFd, int tlsPort, int h3Port, SSL_CTX* tlsCtx, 
                     }
                     // 确认真实攻击命中 → 投递防火墙联动封禁（观察模式 / 路径仅记录：只记录不封禁；
                     // 限流族 429 不自检 fwEscalate，蜜罐升级分支已自行 enqueue，均不在此重复上报）
-                    if (fwEscalate && appMode != 1 && !policyLog) FwBanPoster::instance()->enqueue(req.clientIp, "WAF", "attack");
+                    // 已认证会话（配置 NOVA_AUTH_COOKIE/HEADER）跳过 L3 封禁，降级为单笔 403 + 限流
+                    if (fwEscalate && appMode != 1 && !policyLog && !isAuthenticatedSession(req))
+                        FwBanPoster::instance()->enqueue(req.clientIp, "WAF", "attack");
                     // 会话 cookie（UV 去重）。指纹三态：公开=novasid 品牌名；隐藏=全站固定
                     // 人格（默认 ASP.NET_SessionId，与 banner/拦截页一致，避免分裂指纹）；关闭=不注入。
                     if (newSess && !outResp.empty() && wafMode != WafMode::OFF)

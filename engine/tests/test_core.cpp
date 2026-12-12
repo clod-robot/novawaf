@@ -9,6 +9,7 @@
 #include "novawaf/detect/custom_rules.h"
 #include "novawaf/detect/pipeline.h"
 #include "novawaf/detect/http_model.h"
+#include "novawaf/fw/auth_session.h"
 #include "novawaf/detect/threat_intel.h"
 #include "novawaf/protect/cc_guard.h"
 #include "novawaf/protect/bot_guard.h"
@@ -179,6 +180,32 @@ static void test_detectors() {
         CHECK(sqli.detect(r).isBlocked(), c.label);
     }
 
+    // 引号字符串恒真比较：拼接型 SQL 中 'a'='a / '1'='1' 可用作布尔永真，
+    // 不依赖 or/and 前缀，单凭两个单引号字符串用 = 比较即判定。
+    LogicCase quotedCases[] = {
+        {"q='a'='a", "quoted tautology unbalanced"},
+        {"q='a'='a'", "quoted tautology balanced"},
+        {"q='1'='1", "quoted numeric tautology"},
+        {"q='a' = 'a'", "quoted tautology spaced equals"},
+        {"q=x' or '1'='1", "classic or quoted tautology"},
+        {"q=%27a%27%3D%27a", "quoted tautology url encoded"},
+    };
+    for (auto& c : quotedCases) {
+        novawaf::HttpRequest r;
+        r.query = c.query;
+        CHECK(sqli.detect(r).isBlocked(), c.label);
+    }
+    // 误报边界：含撇号但不是引号串等值比较的正常输入不得误拦
+    novawaf::HttpRequest qf1;
+    qf1.query = "q=name=o'reilly";
+    CHECK(!sqli.detect(qf1).isBlocked(), "plain apostrophe not quoted tautology");
+    novawaf::HttpRequest qf2;
+    qf2.query = "q=it's a nice day";
+    CHECK(!sqli.detect(qf2).isBlocked(), "sentence apostrophe not quoted tautology");
+    novawaf::HttpRequest qf3;
+    qf3.query = "q=%7B%22a%22%3A%22b%22%7D";
+    CHECK(!sqli.detect(qf3).isBlocked(), "json double quotes not quoted tautology");
+
     // 误报边界：token 级匹配，子串不得命中（order≠or、command≠and）
     novawaf::HttpRequest fp1;
     fp1.query = "q=order by created_at";
@@ -348,6 +375,9 @@ static void test_release_regression_gate() {
         {"q=union%0aselect%09password%0d%0afrom users", "", "control whitespace split"},
         {"q=%EF%BD%95%EF%BD%8E%EF%BD%89%EF%BD%8F%EF%BD%8E%20%EF%BD%93%EF%BD%85%EF%BD%8C%EF%BD%85%EF%BD%83%EF%BD%94%20%EF%BD%90%EF%BD%81%EF%BD%93%EF%BD%93", "", "fullwidth keyword"},
         {"", "/download?file=%252e%252e%252fetc%252fpasswd", "double encoded path traversal"},
+        {"q='a'='a", "", "quoted tautology unbalanced"},
+        {"q='a'='a'", "", "quoted tautology balanced"},
+        {"q='1'='1", "", "quoted numeric tautology"},
     };
     for (auto& c : cases) {
         novawaf::HttpRequest req;
@@ -1373,6 +1403,52 @@ static void test_adaptive_freeze() {
     CHECK(std::abs(warm.mean() - 5.0) < 1e-9, "freeze pauses warm-up learning");
 }
 
+static void test_auth_session() {
+    TEST("AuthSession");
+    using namespace novawaf;
+    // 默认未配置 → 恒 false（opt-in，不改变现有行为）
+    ::unsetenv("NOVA_AUTH_COOKIE");
+    ::unsetenv("NOVA_AUTH_HEADER");
+    HttpRequest r; r.headers["Cookie"] = "session=abc";
+    CHECK(!isAuthenticatedSession(r), "unconfigured env => not authed");
+
+    // cookie 标记
+    ::setenv("NOVA_AUTH_COOKIE", "session", 1);
+    HttpRequest a; a.headers["Cookie"] = "session=abc123";
+    CHECK(isAuthenticatedSession(a), "configured cookie present => authed");
+    HttpRequest b; b.headers["Cookie"] = "other=1";
+    CHECK(!isAuthenticatedSession(b), "other cookie => not authed");
+    HttpRequest c; c.headers["Cookie"] = "session=";
+    CHECK(!isAuthenticatedSession(c), "empty cookie value => not authed");
+    HttpRequest d; d.headers["Cookie"] = "a=1; session=xyz; Path=/";
+    CHECK(isAuthenticatedSession(d), "cookie mid-list => authed");
+    HttpRequest e; e.headers["X-Token"] = "t";
+    CHECK(!isAuthenticatedSession(e), "header without config => not authed");
+    ::unsetenv("NOVA_AUTH_COOKIE");
+
+    // header 标记（大小写不敏感）
+    ::setenv("NOVA_AUTH_HEADER", "X-Token", 1);
+    HttpRequest f; f.headers["x-token"] = "tok";
+    CHECK(isAuthenticatedSession(f), "header case-insensitive => authed");
+    HttpRequest g; g.headers["X-Token"] = "";
+    CHECK(!isAuthenticatedSession(g), "empty header value => not authed");
+    HttpRequest h; /* no header */
+    CHECK(!isAuthenticatedSession(h), "header absent => not authed");
+    ::unsetenv("NOVA_AUTH_HEADER");
+
+    // 任一命中即可
+    ::setenv("NOVA_AUTH_COOKIE", "sess", 1);
+    ::setenv("NOVA_AUTH_HEADER", "X-Auth", 1);
+    HttpRequest i; i.headers["X-Auth"] = "jwt";
+    CHECK(isAuthenticatedSession(i), "either cookie or header => authed");
+    HttpRequest j; j.headers["Cookie"] = "sess=x";
+    CHECK(isAuthenticatedSession(j), "cookie when both configured => authed");
+    HttpRequest k; k.headers["Cookie"] = "a=b"; k.headers["X-Other"] = "1";
+    CHECK(!isAuthenticatedSession(k), "neither => not authed");
+    ::unsetenv("NOVA_AUTH_COOKIE");
+    ::unsetenv("NOVA_AUTH_HEADER");
+}
+
 int main() {
     std::printf("NovaWAF Core Unit Tests\n");
     std::printf("=======================\n\n");
@@ -1384,6 +1460,7 @@ int main() {
     test_pipeline();
     test_release_regression_gate();
     test_evasion_gate();
+    test_auth_session();
     test_rate_limiter();
     test_adaptive_freeze();
     test_http_parser();

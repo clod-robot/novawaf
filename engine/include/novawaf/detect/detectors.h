@@ -78,6 +78,10 @@ private:
             R"(union\s+select|information_schema|sleep\s*\(|benchmark\s*\(|waitfor\s+delay|xp_cmdshell)"
             R"(|exec\s*\(|execute\s*\(|concat\s*\(|char\s*\(|drop\s+table|delete\s+from|insert\s+into)"
             R"(|update\s+\w+\s+set)"
+            // 引号字符串恒真比较：'a'='a / '1'='1' —— 拼接型 SQL 的布尔永真对，
+            // 不依赖 or/and 前缀。右侧闭合引号可选，兼容注入片段中未闭合的情形；
+            // 长度有界避免回溯放大；仅单引号（JSON/双引号不受影响）。
+            R"(|'[^']{0,64}'\s*=\s*'[^']{0,64}'?)"
             // select <标识符列表> from <表>：列名只允许单词字符/点/反引号/逗号，不允许空格分隔的英文短语，
             // 因此 "select your favorite color from list" 不误报，而 "(select password from users)" 命中。
             R"(|select\s+(?:\*|[\w`.]+)(?:\s*,\s*[\w`.]+)*\s+from\s+[\w`.]+)",

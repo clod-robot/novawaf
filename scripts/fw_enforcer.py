@@ -14,6 +14,11 @@
   NOVA_FW_SWEEP       解封扫描间隔秒（默认 30）
   NOVA_FW_FLOOD       洪泛协议限速联动开关 1/0（默认 1，仅 nft 后端生效）
   NOVA_FW_FLOOD_HOLD  判定恢复后维持限速的秒数（默认 60，防抖）
+  NOVA_REDIS_TIMEOUT  Redis 套接字超时秒（默认 3；BLPOP 服务端超时 1s，需 > 1s）
+  NOVA_FW_RECONNECT_BACKOFF  Redis 重连退避秒（默认 2）
+  NOVA_FW_BAN_PORTS   封禁目的端口集合：逗号分隔 dport（如 80,443,8002,8099）。
+                      为空（默认）= 封该 IP 全部端口/协议（旧行为）。
+                      单服务上公网时设为服务端口，避免 NAT 出口共享 IP 误伤同 IP 其他用户。
 """
 import ipaddress
 import json
@@ -42,6 +47,16 @@ VERDICT_KEY = "novawaf:fw:flood:verdict"
 COUNTER_KEY = "novawaf:fw:flood:counters"
 FLOOD_ENABLE = os.getenv("NOVA_FW_FLOOD", "1") == "1"
 FLOOD_HOLD = int(os.getenv("NOVA_FW_FLOOD_HOLD", "60"))   # 判定恢复后维持限速的秒数（防抖）
+# Redis 套接字超时：BLPOP 服务端超时 1s，套接字超时必须 > 1s（默认 3），
+# 否则一次正常的 BLPOP 空等会被误判为连接超时，导致日志刷屏 "reconnect: timed out"。
+REDIS_TIMEOUT = float(os.getenv("NOVA_REDIS_TIMEOUT", "3"))
+RECONNECT_BACKOFF = float(os.getenv("NOVA_FW_RECONNECT_BACKOFF", "2"))
+# 封禁目的端口范围：逗号分隔 dport（如 80,443,8002,8099）。为空则封全部端口/协议（旧行为）。
+# 单服务上公网时设为服务端口集合，避免 NAT 出口共享 IP 误伤同 IP 其他用户的流量。
+BAN_PORTS = [int(x) for x in os.getenv("NOVA_FW_BAN_PORTS", "").split(",") if x.strip().isdigit()]
+BAN_PORT_LIST = ", ".join(str(p) for p in BAN_PORTS)   # nft 内联集合 "80, 443"
+# 活跃封禁哈希：ip -> expire_ts。进程崩溃/重启后据此恢复内存态与 nft 链，避免残留规则永久误封。
+ACTIVE_KEY = "novawaf:fw:bans:active"
 
 
 class Redis:
@@ -89,9 +104,13 @@ class Redis:
 def run(*args):
     try:
         r = subprocess.run(args, capture_output=True, text=True, timeout=8)
+        if r.returncode != 0:
+            # 失败时打印命令与 stderr，便于定位 "sweep 后整链重建没跑" 这类静默失败
+            print(f"[fw] cmd rc={r.returncode} {' '.join(str(a) for a in args)}: {r.stderr.strip()}",
+                  file=sys.stderr)
         return r.returncode == 0
     except Exception as e:
-        print(f"[fw] cmd failed {args}: {e}", file=sys.stderr)
+        print(f"[fw] cmd exception {' '.join(str(a) for a in args)}: {e}", file=sys.stderr)
         return False
 
 
@@ -117,19 +136,37 @@ class FwBackend:
         # 复测 P1：封禁期黑洞——DROP 让 SYN 静默丢弃，客户端只能等 8s+ 超时。
         # 改 REJECT：TCP 立即回 RST（快速失败），其余协议回 ICMP 不可达。
         # 两条规则：TCP 专用 tcp-reset，兜底通用 reject。
+        # 配置 BAN_PORTS 时按目的端口范围封（tcp/udp dport 内联集合），否则全端口全协议。
         if self.kind == "iptables":
+            ok = True
             # 已存在则跳过（-C 检查），避免重复
             if not run("iptables", "-C", "NOVAWAF", "-s", ip, "-p", "tcp",
                        "-j", "REJECT", "--reject-with", "tcp-reset"):
-                run("iptables", "-I", "NOVAWAF", "1", "-s", ip, "-p", "tcp",
-                    "-j", "REJECT", "--reject-with", "tcp-reset")
-            if not run("iptables", "-C", "NOVAWAF", "-s", ip, "-j", "REJECT"):
-                run("iptables", "-I", "NOVAWAF", "2", "-s", ip, "-j", "REJECT")
+                ok &= run("iptables", "-I", "NOVAWAF", "1", "-s", ip, "-p", "tcp",
+                          "-j", "REJECT", "--reject-with", "tcp-reset")
+            if BAN_PORTS:
+                ok &= run("iptables", "-I", "NOVAWAF", "2", "-s", ip, "-p", "udp",
+                          "-m", "multiport", "--dports", BAN_PORT_LIST, "-j", "REJECT")
+                ok &= run("iptables", "-I", "NOVAWAF", "3", "-s", ip, "-p", "tcp",
+                          "-m", "multiport", "--dports", BAN_PORT_LIST,
+                          "-j", "REJECT", "--reject-with", "tcp-reset")
+            else:
+                if not run("iptables", "-C", "NOVAWAF", "-s", ip, "-j", "REJECT"):
+                    ok &= run("iptables", "-I", "NOVAWAF", "2", "-s", ip, "-j", "REJECT")
+            return ok
         elif self.kind == "nft":
-            run("nft", "add", "rule", "inet", "novawaf", "input",
-                f"ip saddr {ip} meta l4proto tcp reject with tcp reset")
-            run("nft", "add", "rule", "inet", "novawaf", "input",
-                f"ip saddr {ip} reject")
+            if BAN_PORTS:
+                a = run("nft", "add", "rule", "inet", "novawaf", "input",
+                        f"ip saddr {ip} tcp dport {{ {BAN_PORT_LIST} }} reject with tcp reset")
+                b = run("nft", "add", "rule", "inet", "novawaf", "input",
+                        f"ip saddr {ip} udp dport {{ {BAN_PORT_LIST} }} reject")
+                return a and b
+            a = run("nft", "add", "rule", "inet", "novawaf", "input",
+                    f"ip saddr {ip} meta l4proto tcp reject with tcp reset")
+            b = run("nft", "add", "rule", "inet", "novawaf", "input",
+                    f"ip saddr {ip} reject")
+            return a and b
+        return False
 
     def unban(self, ip):
         if self.kind == "iptables":
@@ -142,9 +179,10 @@ class FwBackend:
 
     def flush(self):
         if self.kind == "iptables":
-            run("iptables", "-F", "NOVAWAF")
+            return run("iptables", "-F", "NOVAWAF")
         elif self.kind == "nft":
-            run("nft", "flush", "chain", "inet", "novawaf", "input")
+            return run("nft", "flush", "chain", "inet", "novawaf", "input")
+        return False
 
     # ---------------- 洪泛防护（仅 nft 后端；iptables 无 meter，退化为不受理） ----------------
     FLOOD_COUNTER_RULES = [
@@ -247,6 +285,82 @@ def is_whitelisted(ip):
     return False
 
 
+def do_sweep(fw, bans, redis):
+    """解封过期 IP；nft 后端整链 flush 后按当前有效集合重建。返回解封数量。
+
+    redis 可为 None——Redis 不可用/重连期间也必须解封，否则过期 IP 会持续被拒。
+    """
+    now = time.time()
+    expired = [ip for ip, exp in bans.items() if exp <= now]
+    if not expired:
+        return 0
+    for ip in expired:
+        fw.unban(ip)
+        del bans[ip]
+        if redis is not None:
+            try:
+                redis.cmd("HDEL", ACTIVE_KEY, ip)
+            except Exception:
+                pass
+        print(f"[fw] UNBAN {ip} (expired)", flush=True)
+    if fw.kind == "nft":
+        # nft 无按内容删除的简便命令：flush 整链后重建所有仍有效的规则，保证解封真生效。
+        ok = fw.flush()
+        rebuilt = 0
+        for ip in list(bans):
+            if fw.ban(ip):
+                rebuilt += 1
+        if not ok:
+            print(f"[fw] WARN flush chain failed during sweep; bans may linger (active={len(bans)})",
+                  file=sys.stderr)
+        else:
+            print(f"[fw] sweep: unban {len(expired)}, rebuilt {rebuilt} active rules", flush=True)
+    else:
+        print(f"[fw] sweep: unban {len(expired)} (iptables)", flush=True)
+    return len(expired)
+
+
+def restore_active(fw, bans):
+    """启动时：先 flush 掉崩溃残留的 nft 规则，再从 Redis 活跃哈希恢复未过期封禁。
+
+    返回连上的 Redis（恢复失败或 Redis 不可用时返回 None，主循环后续重连）。
+    Redis 不可用时 fail-open（清空残留、不恢复），比残留规则永久误封更安全。
+    """
+    flushed = fw.flush()
+    if not flushed:
+        print("[fw] WARN startup flush of input chain failed", file=sys.stderr)
+    try:
+        r = Redis(REDIS_HOST, REDIS_PORT, REDIS_PASS, REDIS_DB, timeout=REDIS_TIMEOUT)
+    except Exception as e:
+        print(f"[fw] redis unavailable at startup, fail-open (no bans restored): {e}", file=sys.stderr)
+        return None
+    try:
+        data = r.cmd("HGETALL", ACTIVE_KEY)
+        now = time.time()
+        restored = 0
+        if isinstance(data, list):
+            for i in range(0, len(data) - 1, 2):
+                ip = data[i]
+                try:
+                    exp = float(data[i + 1])
+                except (ValueError, TypeError):
+                    exp = 0.0
+                if exp > now and not is_whitelisted(ip):
+                    bans[ip] = exp
+                    fw.ban(ip)
+                    restored += 1
+                else:
+                    try:
+                        r.cmd("HDEL", ACTIVE_KEY, ip)
+                    except Exception:
+                        pass
+        print(f"[fw] startup restored {restored} active bans from redis", flush=True)
+        return r
+    except Exception as e:
+        print(f"[fw] restore active bans failed: {e}", file=sys.stderr)
+        return None
+
+
 def main():
     if os.geteuid() != 0:
         print("[fw] 警告：非 root 运行，iptables/nft 操作将失败。请以 root 启动本进程。", file=sys.stderr)
@@ -256,10 +370,13 @@ def main():
         sys.exit(1)
     fw.setup()
     fw.setup_flood()
-    print(f"[fw] started backend={fw.kind} ttl={TTL}s whitelist={WHITELIST} flood={FLOOD_ENABLE}", flush=True)
+    ports_desc = f"dport={{{BAN_PORT_LIST}}}" if BAN_PORTS else "all-ports"
+    print(f"[fw] started backend={fw.kind} ttl={TTL}s sweep={SWEEP}s redis_to={REDIS_TIMEOUT}s "
+          f"ban_scope={ports_desc} whitelist={WHITELIST} flood={FLOOD_ENABLE}", flush=True)
 
     bans = {}  # ip -> expire_ts
-    r = None
+    # 启动恢复：flush 残留规则 + 从 Redis 活跃哈希恢复（修复崩溃重启后永久误封）
+    r = restore_active(fw, bans)
     last_sweep = time.time()
     # 洪泛联动状态
     last_cnt_at = 0.0
@@ -268,13 +385,20 @@ def main():
     clear_since = 0.0           # 判定恢复的时刻（用于 FLOOD_HOLD 防抖）
     syncookies_on = False
     while True:
+        now = time.time()
+        # 解封扫描放在循环顶部、Redis 健康检查之前：BLPOP 异常后的 continue 不能跳过解封，
+        # 否则 Redis 抖动期间 sweep 被饿死，过期 IP 会持续被拒（实测到期后 45s 仍拒绝的根因）。
+        if now - last_sweep >= SWEEP:
+            last_sweep = now
+            do_sweep(fw, bans, r)
         try:
             if r is None:
-                r = Redis(REDIS_HOST, REDIS_PORT, REDIS_PASS, REDIS_DB)
+                r = Redis(REDIS_HOST, REDIS_PORT, REDIS_PASS, REDIS_DB, timeout=REDIS_TIMEOUT)
+                print("[fw] redis connected", flush=True)
             item = r.cmd("BLPOP", QUEUE, "1")
         except Exception as e:
             print(f"[fw] redis error, reconnect: {e}", file=sys.stderr)
-            time.sleep(3); r = None; continue
+            time.sleep(RECONNECT_BACKOFF); r = None; continue
         if item:
             payload = item[1] if isinstance(item, list) and len(item) > 1 else None
             if payload:
@@ -290,9 +414,18 @@ def main():
                     except ValueError:
                         pass
                 if not is_whitelisted(ip) and ip not in bans:
-                    fw.ban(ip)
-                    bans[ip] = time.time() + ttl
-                    print(f"[fw] BAN {ip} reason={payload} ttl={ttl}s", flush=True)
+                    ok = fw.ban(ip)
+                    if ok:
+                        bans[ip] = time.time() + ttl
+                        # 持久化到 Redis 活跃哈希：进程重启后据此恢复，避免残留规则永久误封
+                        try:
+                            r.cmd("HSET", ACTIVE_KEY, ip, str(bans[ip]))
+                            r.cmd("EXPIRE", ACTIVE_KEY, "86400")
+                        except Exception:
+                            pass
+                        print(f"[fw] BAN {ip} reason={payload} ttl={ttl}s", flush=True)
+                    else:
+                        print(f"[fw] WARN ban rule apply failed for {ip}", file=sys.stderr)
 
         # ---- 洪泛：每秒采样 nft 计数 → 回写 pps；消费引擎判定 → 下发按源限速 ----
         now = time.time()
@@ -339,20 +472,7 @@ def main():
             except Exception as e:
                 print(f"[fw] flood bridge error: {e}", file=sys.stderr)
                 r = None
-
-        # 定时解封过期 IP
-        if time.time() - last_sweep >= SWEEP:
-            last_sweep = time.time()
-            now = time.time()
-            expired = [ip for ip, exp in bans.items() if exp <= now]
-            for ip in expired:
-                fw.unban(ip); del bans[ip]
-                print(f"[fw] UNBAN {ip} (expired)", flush=True)
-            # nft 后端：整链 flush 后按当前有效集合重建（保证解封生效）
-            if fw.kind == "nft" and expired:
-                fw.flush()
-                for ip in bans:
-                    fw.ban(ip)
+        # 解封扫描已移到循环顶部（do_sweep），确保 Redis 异常时也不被饿死
 
 
 if __name__ == "__main__":
