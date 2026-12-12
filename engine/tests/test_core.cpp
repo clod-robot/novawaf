@@ -150,6 +150,21 @@ static void test_detectors() {
     cmt.query = "q=1%20select%20*%20from%20users%20--%20";
     CHECK(sqli.detect(cmt).isBlocked(), "select from with comment blocked");
 
+    // 全角括号包裹的子查询：NFKC 转半角后 select ... from 必须命中
+    novawaf::HttpRequest sub;
+    sub.query = "q=%EF%BC%88select%20password%20from%20users%EF%BC%89";
+    CHECK(sqli.detect(sub).isBlocked(), "parenthesized subquery blocked");
+
+    // 多列子查询
+    novawaf::HttpRequest sub2;
+    sub2.query = "q=select id, name from users";
+    CHECK(sqli.detect(sub2).isBlocked(), "multi column select from blocked");
+
+    // 英文短语含 select/from 但列名位置是空格分隔短语，不应误报
+    novawaf::HttpRequest eng;
+    eng.query = "q=select your favorite color from the list";
+    CHECK(!sqli.detect(eng).isBlocked(), "english select from phrase not blocked");
+
     novawaf::HttpRequest clean;
     clean.query = "q=hello+world";
     auto r2 = sqli.detect(clean);

@@ -77,7 +77,10 @@ private:
         static const std::regex re(
             R"(union\s+select|information_schema|sleep\s*\(|benchmark\s*\(|waitfor\s+delay|xp_cmdshell)"
             R"(|exec\s*\(|execute\s*\(|concat\s*\(|char\s*\(|drop\s+table|delete\s+from|insert\s+into)"
-            R"(|update\s+\w+\s+set)",
+            R"(|update\s+\w+\s+set)"
+            // select <标识符列表> from <表>：列名只允许单词字符/点/反引号/逗号，不允许空格分隔的英文短语，
+            // 因此 "select your favorite color from list" 不误报，而 "(select password from users)" 命中。
+            R"(|select\s+(?:\*|[\w`.]+)(?:\s*,\s*[\w`.]+)*\s+from\s+[\w`.]+)",
             std::regex::ECMAScript | std::regex::optimize);
         return re;
     }
