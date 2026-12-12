@@ -14,7 +14,7 @@ public:
     static constexpr int kMaxDepth = 5;
 
     // 归一化解码：返回解码后的字符串（尽量还原攻击原始形态）
-    // urlLayers（可空）：输出实际发生的 URL 解码层数，>1 表示多重编码（正常业务极少见，可单独告警）
+    // urlLayers（可空）：输出实际发生的 URL 解码层数，>1 表示多重编码（作为明确规避行为拦截）
     static std::string normalize(const std::string& input, int* urlLayers = nullptr) {
         std::string current = input;
         int layers = 0;

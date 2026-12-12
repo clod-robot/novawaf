@@ -113,11 +113,17 @@ static void test_detectors() {
     auto rd = sqli.detect(dbl);
     CHECK(rd.action != novawaf::Action::PASS, "double url encode sqli detected");
 
-    // 纯双重编码但无攻击特征：只告警不拦截
+    // 多重 URL 编码属于明确的规避行为：即使还原后无已知攻击特征，也必须拦截而非仅告警
     novawaf::HttpRequest enc;
     enc.query = "name=%2525hello";
     auto re = sqli.detect(enc);
-    CHECK(!re.isBlocked(), "encoding alert must not block");
+    CHECK(re.action == novawaf::Action::BLOCK, "multi-layer encoding blocked");
+    CHECK(re.ruleId == "SQLI-ENC", "multi-layer encoding rule id");
+
+    // 单层 URL 编码不属于多重规避，正常参数不受影响
+    novawaf::HttpRequest single;
+    single.query = "name=%25hello";
+    CHECK(!sqli.detect(single).isBlocked(), "single url encode remains allowed");
 
     // 统一规范化后：exec 双重编码、全角关键字、NBSP 分隔 均须拦截
     novawaf::HttpRequest ex;

@@ -53,9 +53,9 @@ public:
             if (isSqlInjection(norm)) {
                 return {Action::BLOCK, "SQLI-001", "SQLi", "SQL injection detected", norm};
             }
-            // 多重 URL 编码：正常业务几乎不会二次编码，作为独立告警记录（仅记录不拦截）
+            // 多重 URL 编码是明确的规避行为：无论还原后是否命中已知攻击特征，均直接拦截。
             if (layers >= 2) {
-                return {Action::LOG, "SQLI-ENC", "SQLi",
+                return {Action::BLOCK, "SQLI-ENC", "SQLi",
                         "multi-layer url encoding: " + std::to_string(layers) + " layers", norm};
             }
         }

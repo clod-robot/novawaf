@@ -20,7 +20,7 @@
 #include "novawaf/detect/ips_engine.h"
 
 // 引擎版本号：与仓库根 VERSION 文件一致，发版时同步更新
-#define NOVAWAF_VERSION "1.2.0-rc.17"
+#define NOVAWAF_VERSION "1.2.0-rc.18"
 #include "novawaf/detect/threat_intel.h"
 #include "novawaf/detect/ransomware_detector.h"
 #include "novawaf/av/clamav_client.h"
@@ -1692,8 +1692,8 @@ static void reactorLoop(int listenFd, int tlsPort, int h3Port, SSL_CTX* tlsCtx, 
                                 fwEscalate = EscalationGuard::instance().noteHit(req.clientIp)
                                              >= EscalationGuard::escalateN();
                             } else {
-                                // 仅记录型检测结论（如多重 URL 编码告警）：上报 observe 事件供审计，
-                                // 不拦截、不封禁、不影响转发。此前 Action::LOG 被整体忽略，告警无法落地。
+                                // 仅记录型检测结论：上报 observe 事件供审计，
+                                // 不拦截、不封禁、不影响转发。多重 URL 编码已在检测器中直接转为 BLOCK。
                                 if (dr.action == Action::LOG)
                                     emitEvt(req.clientIp, dr.category, "observe", dr.ruleId,
                                             dr.description, req.path, hdrCi(req, "Host"));
