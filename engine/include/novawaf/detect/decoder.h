@@ -5,6 +5,7 @@
 
 #include <cctype>
 #include <string>
+#include <vector>
 
 namespace novawaf {
 
@@ -94,6 +95,71 @@ public:
         if (begin == std::string::npos) return "";
         size_t end = collapsed.find_last_not_of(' ');
         return collapsed.substr(begin, end - begin + 1);
+    }
+
+    // SQL 词法切分：生成小写字母数字 token 与符号运算符 token（||、&&），
+    // 其余非字母数字字符（括号/注释/反引号/空白/引号等）全部作为分隔符丢弃。
+    // token 为完整匹配，避免子串误命中（order 不会命中 or、command 不会命中 and）。
+    static void tokenizeLex(const std::string& s, std::vector<std::string>& tokens) {
+        std::string cur;
+        for (size_t i = 0; i < s.size();) {
+            unsigned char c = (unsigned char)s[i];
+            if (isalnum(c)) {
+                cur.push_back(static_cast<char>(tolower(c)));
+                ++i;
+            } else {
+                if (!cur.empty()) { tokens.push_back(cur); cur.clear(); }
+                if (c == '|' && i + 1 < s.size() && s[i + 1] == '|') { tokens.push_back("||"); i += 2; }
+                else if (c == '&' && i + 1 < s.size() && s[i + 1] == '&') { tokens.push_back("&&"); i += 2; }
+                else { ++i; }
+            }
+        }
+        if (!cur.empty()) tokens.push_back(cur);
+    }
+
+    // 规避判定专用归一化：仅 URL 解码 + Unicode NFKC + 小写，保留注释/反引号/括号/引号
+    // 等原始分隔符（不做 comments→space、backtick→quote），用于识别"关键字紧邻分隔符"。
+    static std::string evasionNormalize(const std::string& input) {
+        std::string cur = input;
+        for (int i = 0; i < kMaxDepth; ++i) {
+            std::string next = unicodeNormalize(urlDecode(cur));
+            toLowerInPlace(next);
+            if (next == cur) break;
+            cur = next;
+        }
+        return cur;
+    }
+
+    // "关键字紧邻分隔符"规避集合：括号/方括号/花括号/反引号/引号/分号。
+    static bool isEvasionDelimiter(char c) {
+        return c == '(' || c == ')' || c == '[' || c == ']' ||
+               c == '{' || c == '}' || c == '`' || c == '\'' ||
+               c == '"' || c == ';';
+    }
+
+    // 通用规避判定：归一化文本中若某个 SQL 逻辑关键字 token 的紧邻字符（前或后，不跳过空白）
+    // 为括号/注释块/反引号/引号等非空白分隔符，则视为规避。不依赖具体表达式形态。
+    static bool hasKeywordDelimiterEvasion(const std::string& payload) {
+        static const char* kKeywords[] = {
+            "union", "or", "and", "not", "xor", "where", "select"};
+        std::string s = evasionNormalize(payload);
+        for (size_t i = 0; i < s.size();) {
+            unsigned char c = (unsigned char)s[i];
+            if (!isalnum(c)) { ++i; continue; }
+            size_t start = i;
+            while (i < s.size() && isalnum((unsigned char)s[i])) ++i;
+            std::string tok = s.substr(start, i - start);
+            bool kw = false;
+            for (auto k : kKeywords) if (tok == k) { kw = true; break; }
+            if (!kw) continue;
+            char prev = start > 0 ? s[start - 1] : ' ';
+            char next = i < s.size() ? s[i] : ' ';
+            if (isEvasionDelimiter(prev) || isEvasionDelimiter(next)) return true;
+            // 紧邻注释块：关键字前是 */ 或 后是 /*
+            if (prev == '*' && start >= 2 && s[start - 2] == '/') return true;
+            if (next == '/' && i + 1 < s.size() && s[i + 1] == '*') return true;
+        }
+        return false;
     }
 
     // 空白折叠：\t \n \r \v \f 与连续空格统一为单个空格。

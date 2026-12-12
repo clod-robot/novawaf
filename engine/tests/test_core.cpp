@@ -151,6 +151,35 @@ static void test_detectors() {
         CHECK(sqli.detect(r).isBlocked(), c.label);
     }
 
+    // 二元逻辑关键字词法等价：or/and/xor/not 与 ||/&& 之后允许任意非字母数字分隔符接表达式，
+    // 不再要求 "or + 空格"。括号、注释、全角括号、引号及其组合都应落到同一词法结构。
+    struct LogicCase { const char* query; const char* label; };
+    LogicCase logicCases[] = {
+        {"q=1 or(1=1)", "or glued paren"},
+        {"q=1 or/**/1=1", "or comment split"},
+        {"q=1 or（1=1）", "or fullwidth paren"},
+        {"q=1' and'1'='1", "and glued quote"},
+        {"q=1 and(1=1)", "and glued paren"},
+        {"q=1 xor 1=1", "xor literal"},
+        {"q=1||1", "double pipe or"},
+        {"q=1&&1", "double amp and"},
+        {"q=1 or(select 1)", "or paren select"},
+        {"q=1 or not 1=1", "or not literal"},
+    };
+    for (auto& c : logicCases) {
+        novawaf::HttpRequest r;
+        r.query = c.query;
+        CHECK(sqli.detect(r).isBlocked(), c.label);
+    }
+
+    // 误报边界：token 级匹配，子串不得命中（order≠or、command≠and）
+    novawaf::HttpRequest fp1;
+    fp1.query = "q=order by created_at";
+    CHECK(!sqli.detect(fp1).isBlocked(), "order substring not matched as or");
+    novawaf::HttpRequest fp2;
+    fp2.query = "q=command and control";
+    CHECK(!sqli.detect(fp2).isBlocked(), "and followed by word not tautology");
+
     // 统一规范化后：exec 双重编码由流水线入口的规避判定拦截；SQL 检测器不再重复实现 layers>=2。
     novawaf::HttpRequest ex;
     ex.query = "id=%2565%2578%2565%2563%2528%2527%2569%2564%2527%2529";
@@ -258,6 +287,10 @@ static void test_release_regression_gate() {
         {"q=1/**/union/**/(/**/select/**/1/**/)", "", "comment wrapped subquery"},
         {"q=union%20(select%20password%20from%20users)", "", "space+paren"},
         {"q=union((select((password))from((users))))", "", "deep nested paren"},
+        {"q=1 or(1=1)", "", "or glued paren"},
+        {"q=1 or/**/1=1", "", "or comment split"},
+        {"q=1||1", "", "double pipe tautology"},
+        {"q=1 and(1=1)", "", "and glued paren"},
         {"q=id=%2527%2520union%2520select%2520password%2520from%2520users", "", "double encoded union select"},
         {"q=union%0aselect%09password%0d%0afrom users", "", "control whitespace split"},
         {"q=%EF%BD%95%EF%BD%8E%EF%BD%89%EF%BD%8F%EF%BD%8E%20%EF%BD%93%EF%BD%85%EF%BD%8C%EF%BD%85%EF%BD%83%EF%BD%94%20%EF%BD%90%EF%BD%81%EF%BD%93%EF%BD%93", "", "fullwidth keyword"},
@@ -273,6 +306,41 @@ static void test_release_regression_gate() {
     clean.path = "/index.html";
     clean.query = "name=tom";
     CHECK(!pipe.detect(clean).isBlocked(), "release gate keeps clean traffic");
+}
+
+static void test_evasion_gate() {
+    TEST("EvasionGate");
+    novawaf::DetectionPipeline pipe;
+    // 通用规避：SQL 逻辑关键字紧邻 ( ) /**/ 反引号等非空白分隔符 → EVADE-002，
+    // 不依赖具体表达式形态。
+    struct Ev { const char* query; const char* label; };
+    Ev ev[] = {
+        {"q=or(1=1)", "or glued paren"},
+        {"q=1' and'1'='1", "and glued quote"},
+        {"q=union/**/select 1", "union glued comment"},
+        {"q=select(password)", "select glued paren"},
+        {"q=where(1)", "where glued paren"},
+        {"q=1 or/**/1", "or glued comment"},
+        {"q=1`or`1", "or glued backtick"},
+    };
+    for (auto& c : ev) {
+        novawaf::HttpRequest r;
+        r.query = c.query;
+        auto res = pipe.detect(r);
+        CHECK(res.isBlocked(), c.label);
+        CHECK(res.ruleId == "EVADE-002", c.label);
+        CHECK(res.category == "Evasion", c.label);
+    }
+    // 关键字后是正常空白 → 不属于"紧邻分隔符"规避，不应误报
+    novawaf::HttpRequest b1;
+    b1.query = "q=select your favorite color";
+    CHECK(!pipe.detect(b1).isBlocked(), "benign select phrase not evasion");
+    novawaf::HttpRequest b2;
+    b2.query = "q=order by id";
+    CHECK(!pipe.detect(b2).isBlocked(), "benign order by not evasion");
+    novawaf::HttpRequest b3;
+    b3.query = "q=where name";
+    CHECK(!pipe.detect(b3).isBlocked(), "benign where phrase not evasion");
 }
 
 static void test_rate_limiter() {
@@ -1244,6 +1312,7 @@ int main() {
     test_detectors();
     test_pipeline();
     test_release_regression_gate();
+    test_evasion_gate();
     test_rate_limiter();
     test_adaptive_freeze();
     test_http_parser();

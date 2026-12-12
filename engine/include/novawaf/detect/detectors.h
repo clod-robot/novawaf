@@ -61,13 +61,14 @@ public:
     }
 
 private:
-    // 统一判定：高置信 SQL 结构（正则）优先，其余走 AC 预筛 + 语义二次确认。
-    // 正则使用原始归一化文本 s，保留 exec(、sleep( 等函数括号；AC 预筛与关键字相邻
-    // 判定使用 lex，把括号/注释/反引号等分隔符折叠后命中 canonical 特征。
+    // 统一判定：高置信 SQL 结构（正则）优先，其余走 预筛 + 语义二次确认。
+    // 正则使用原始归一化文本 s，保留 exec(、sleep( 等函数括号；AC 预筛、token 级关键字
+    // 预筛与关键字相邻判定使用 lex，把括号/注释/反引号等分隔符折叠后命中 canonical 特征。
     bool isSqlInjection(const std::string& s, const std::string& lex) {
-        // 超长载荷跳过正则（防回溯放大），仅靠 AC + 语义判定
+        // 超长载荷跳过正则（防回溯放大），仅靠 预筛 + 语义判定
         if (s.size() <= 8192 && std::regex_search(s, sqlStrongRe())) return true;
-        return (ac_.containsAny(s) || ac_.containsAny(lex)) && looksLikeSql(s, lex);
+        bool prefilter = ac_.containsAny(s) || ac_.containsAny(lex) || hasSqlKeywordToken(lex);
+        return prefilter && looksLikeSql(s, lex);
     }
 
     // 高置信 SQL 结构：关键字之间允许任意空白（\s+），编译一次全局复用。
@@ -84,27 +85,51 @@ private:
         return re;
     }
 
-    // SQL 词法切分：按非字母数字边界切词，分隔符全部丢弃。归一化文本已统一小写，
-    // 因此关键字比较只需区分完整 token，避免固定短语被括号/注释/空白变体拆散。
-    static void tokenizeKeywords(const std::string& s, std::vector<std::string>& tokens) {
-        std::string current;
-        for (unsigned char c : s) {
-            if (isalnum(c)) {
-                current.push_back(static_cast<char>(tolower(c)));
-            } else if (!current.empty()) {
-                tokens.push_back(current);
-                current.clear();
-            }
-        }
-        if (!current.empty()) tokens.push_back(current);
+    // 词法切分复用 Decoder::tokenizeLex：按关键字边界切词，分隔符全部丢弃，
+    // 覆盖括号/注释/全角括号/反引号及其组合；token 完整匹配避免子串误命中。
+    static bool hasAdjacentKeywords(const std::string& s, const char* first, const char* second) {
+        std::vector<std::string> tokens;
+        Decoder::tokenizeLex(s, tokens);
+        for (size_t i = 1; i < tokens.size(); ++i)
+            if (tokens[i - 1] == first && tokens[i] == second) return true;
+        return false;
     }
 
-    static bool hasAdjacentKeywords(const std::string& s, const char* first, const char* second) {
-        if (s.find(first) == std::string::npos) return false;
+    static bool isLiteralToken(const std::string& t) {
+        if (t == "true" || t == "false" || t == "null") return true;
+        if (t.empty()) return false;
+        for (char c : t) if (!isdigit(static_cast<unsigned char>(c))) return false;
+        return true;
+    }
+    static bool isLogicOpToken(const std::string& t) {
+        return t == "or" || t == "and" || t == "xor" || t == "not" ||
+               t == "||" || t == "&&";
+    }
+    // 二元逻辑运算符后跟"表达式起点"（字面量 / select / 另一逻辑运算符）即判定为注入结构。
+    // lex 已把括号/注释/反引号等分隔符折叠，因此 or 后允许任意非字母数字分隔符再接表达式，
+    // 一次覆盖 ' or '1'='1、or 1=1、or(1=1)、or/**/1=1、1||1、or not 1=1 及全角括号变体。
+    static bool hasLogicTautology(const std::string& lex) {
         std::vector<std::string> tokens;
-        tokenizeKeywords(s, tokens);
-        for (size_t i = 1; i < tokens.size(); ++i) {
-            if (tokens[i - 1] == first && tokens[i] == second) return true;
+        Decoder::tokenizeLex(lex, tokens);
+        for (size_t i = 0; i + 1 < tokens.size(); ++i) {
+            if (!isLogicOpToken(tokens[i])) continue;
+            const std::string& nxt = tokens[i + 1];
+            if (isLiteralToken(nxt) || isLogicOpToken(nxt) || nxt == "select")
+                return true;
+        }
+        return false;
+    }
+    // token 级 SQL 关键字预筛：任一关键字 token 命中即进入语义二次确认，
+    // 取代依赖固定短语的 AC 词典对 or/and/xor/||/&& 的覆盖。
+    static bool hasSqlKeywordToken(const std::string& lex) {
+        std::vector<std::string> tokens;
+        Decoder::tokenizeLex(lex, tokens);
+        for (auto& t : tokens) {
+            if (t == "union" || t == "or" || t == "and" || t == "xor" ||
+                t == "not" || t == "select" || t == "where" || t == "insert" ||
+                t == "drop" || t == "delete" || t == "update" ||
+                t == "information_schema" || t == "||" || t == "&&")
+                return true;
         }
         return false;
     }
@@ -119,31 +144,21 @@ private:
         bool hasComment = s.find("--") != std::string::npos ||
                           s.find("/*") != std::string::npos ||
                           s.find("#") != std::string::npos;
-        // 高置信组合特征：union+select 语句、系统表探测，单凭其一即判定，
-        // 不再依赖等号/注释（否则 union select ... from 这类无等号注入会漏检）。
-        // union/select 不做固定短语匹配，而是按关键字边界切词；lex 已把括号、注释、
-        // 反引号等非字母数字分隔符折叠为空格，因此 union(select、union/**/(/**/select
-        // 与 union select 都会成为相邻 token。
+        // 高置信组合特征：union+select 语句、系统表探测，单凭其一即判定。
+        // 不做固定短语匹配，按关键字边界切词；lex 已折叠分隔符，union(select、
+        // union/**/(/**/select 与 union select 都会成为相邻 token。
         if (hasAdjacentKeywords(lex, "union", "select") ||
             s.find("information_schema") != std::string::npos)
             return true;
-        // 永真注入：' or '1'='1  /  " or "1"="1  /  or 1=1  /  ' and '1'='1 及归一化还原形态
-        bool tautology = (s.find("' or ") != std::string::npos ||
-                          s.find("\" or ") != std::string::npos ||
-                          s.find("' and ") != std::string::npos ||
-                          s.find("\" and ") != std::string::npos ||
-                          s.find(" or 1=1") != std::string::npos ||
-                          s.find(" and 1=1") != std::string::npos ||
-                          s.find("or '1'='1") != std::string::npos ||
-                          s.find("and '1'='1") != std::string::npos);
+        // 逻辑永真：or/and/xor/not/||/&& 后接表达式，覆盖全部二元逻辑关键字的分隔符变体。
+        if (hasLogicTautology(lex)) return true;
         bool timeBased = s.find("sleep(") != std::string::npos ||
                          s.find("benchmark(") != std::string::npos ||
                          s.find("waitfor delay") != std::string::npos;
         if (timeBased) return true;
-        if (tautology) return true;
         // 仅保留注释作为弱组合条件：此前用 "含等号" 判定，会把 query 的参数分隔符 q=... 误当 SQL 等号，
         // 导致 "select your favorite color" / "update profile name" 这类正常文本被拦。
-        // 数值/引号等值比较（1=1、'1'='1）已由 tautology 与正则覆盖，不需要这条弱条件。
+        // 数值/引号等值比较（1=1、'1'='1）已由逻辑永真与正则覆盖，不需要这条弱条件。
         return hasKw && hasComment;
     }
 

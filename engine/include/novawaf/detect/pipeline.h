@@ -55,11 +55,15 @@ public:
 
     // 无锁检测入口：原子 load 一次 shared_ptr，期间检测器只读
     DetectionResult detect(const HttpRequest& req) {
-        // 统一规避行为判定：多重 URL 编码与具体攻击类别无关，先在流水线入口处置，
-        // 避免后续每个检测器各自实现 layers>=2 逻辑或遗漏。
+        // 统一规避行为判定（与具体攻击类别无关），先在流水线入口处置：
+        //   EVADE-001 多重 URL 编码；EVADE-002 SQL 关键字紧邻非空白分隔符。
         if (isMultiLayerEncoding(req)) {
             return {Action::BLOCK, "EVADE-001", "Evasion",
                     "multi-layer url encoding detected", req.query};
+        }
+        if (isKeywordDelimiterEvasion(req)) {
+            return {Action::BLOCK, "EVADE-002", "Evasion",
+                    "sql keyword adjacent to evasion delimiter", req.query};
         }
         auto list = detectors_.load(std::memory_order_acquire);
         for (auto& d : *list) {
@@ -77,6 +81,16 @@ private:
     static bool isMultiLayerEncoding(const HttpRequest& req) {
         for (auto& payload : req.collectPayloads()) {
             if (Decoder::urlDecodeLayers(payload) >= 2) return true;
+        }
+        return false;
+    }
+
+    // 通用规避：任一载荷中出现 SQL 逻辑关键字（union/or/and/not/where/select 等）
+    // 且其紧邻字符为括号/注释块/反引号/引号等非空白分隔符，即按 Evasion 拦截，
+    // 不依赖具体表达式形态，避免后续新增检测器各自重复实现或遗漏。
+    static bool isKeywordDelimiterEvasion(const HttpRequest& req) {
+        for (auto& payload : req.collectPayloads()) {
+            if (Decoder::hasKeywordDelimiterEvasion(payload)) return true;
         }
         return false;
     }
