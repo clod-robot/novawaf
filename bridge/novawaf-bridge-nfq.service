@@ -1,0 +1,26 @@
+[Unit]
+# NovaWAF 透明网桥 NFQUEUE 用户态引擎（systemd 托管版）
+# 安装：cp 到 /etc/systemd/system/ 后 systemctl daemon-reload && systemctl enable --now novawaf-bridge-nfq
+Description=NovaWAF Transparent Bridge NFQUEUE Inspector
+After=network-online.target redis.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Environment=NOVA_REDIS_HOST=127.0.0.1
+Environment=NOVA_REDIS_PORT=6379
+Environment=NOVA_SECRETS_FILE=/etc/novawaf/novawaf.secrets.enc
+Environment=NOVA_BRIDGE_QUEUE=1
+# 灰度时打开：只告警不丢包
+Environment=NOVA_BRIDGE_DRY_RUN=0
+# 命中后写 nft blk 集合，让后续连接快速 RST
+Environment=NOVA_BRIDGE_REJECT=0
+ExecStart=/home/mao/novawaf/bridge/novawaf-bridge-nfq --queue 1
+Restart=always
+RestartSec=1
+StandardOutput=append:/var/log/novawaf-bridge-nfq.log
+StandardError=append:/var/log/novawaf-bridge-nfq.log
+
+[Install]
+WantedBy=multi-user.target

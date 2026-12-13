@@ -1,0 +1,23 @@
+# NovaWAF 透明网桥 nftables 规则模板（bridge family）
+# 由 bridge_setup.sh 渲染占位符后 `nft -f` 加载：
+#   @IFACES@ 两个业务口名（带引号集合，如 "eth1", "eth2"）——把作用域限定在本桥端口，
+#            多桥共存（docker0 等）时不误伤
+#   @PORTS@  客户端到服务端的业务端口（逗号分隔，如 8002,80,443）
+#   @QUEUE@  NFQUEUE 队列号（与 novawaf-bridge-nfq --queue 一致）
+#
+# 说明：本内核 bridge 家族不支持 reject 语句（实测 ENOTSUP），因此：
+#   - 裁决全部在用户态完成，命中即 drop（NFQUEUE verdict）
+#   - 需要“快速 RST”语义时由用户态 --reject 用 AF_PACKET 注入 TCP RST
+table bridge novawaf
+delete table bridge novawaf
+table bridge novawaf {
+    chain forward {
+        type filter hook forward priority filter; policy accept;
+
+        # 1) 服务端 → 客户端回包：不送用户态，大响应零额外开销
+        iifname { @IFACES@ } tcp sport { @PORTS@ } accept
+
+        # 2) 客户端 → 业务端口：送用户态检测；bypass 为 fail-open 兜底
+        iifname { @IFACES@ } tcp dport { @PORTS@ } queue num @QUEUE@ bypass
+    }
+}
