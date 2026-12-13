@@ -1,0 +1,50 @@
+# NovaWAF - 旁路镜像（SPAN / TAP）配置模板
+#
+# 使用：
+#   sudo cp span.conf.tmpl /etc/novawaf/span.conf
+#   sudo vi /etc/novawaf/span.conf      # 至少改 SPAN_IFACES / SPAN_PORTS
+#   sudo bash span_start.sh
+#
+# 说明：本文件为 shell 风格 KEY=VALUE，既可被启动脚本 source，也便于人工维护。
+
+# ---- 抓包口（交换机镜像口 / 分光 TAP 口）----
+# 单口镜像（该口收到双向流量）填一个；双向各一个口（RSPAN/TAP）用逗号分隔。
+# 注意：这里只抓包，不配地址、不入桥、不改路由，链路零影响。
+SPAN_IFACES="enp3s0"
+
+# ---- 被保护服务端口（客户端→服务端的目的端口）----
+# 用于判定谁是客户端；未命中端口的流量直接忽略（不检测、不告警）。
+SPAN_PORTS="80,443,8002,18084"
+
+# ---- 性能参数 ----
+SPAN_WORKERS=2              # Worker 线程数（解析/重组/检测），按 CPU 核数调整
+SPAN_MAX_FLOWS=32768        # 每 Worker 流表上限（超出按 LRU 淘汰）
+SPAN_IDLE_TIMEOUT=120       # 流闲置回收（秒）
+SPAN_REQ_TIMEOUT_MS=3000    # 请求拼装超时（超时按已收前缀做部分检测）
+SPAN_MAX_HEADER=32768       # 单请求头上限（字节）
+SPAN_MAX_BODY=262144        # 单请求体上限（字节，超出截断检测）
+
+# ---- 联动阻断（默认 off：只告警，绝不触碰链路）----
+# 运行期由 /run/novawaf/span.block 控制，可用 span_block.sh 独立启停，无需重启：
+#   sudo bash span_block.sh off           # 关闭（默认）
+#   sudo bash span_block.sh reset         # 命中后注入 TCP RST（best-effort）
+#   sudo bash span_block.sh fw            # 命中后写 novawaf:fw:ban（由 fw_enforcer 封禁）
+#   sudo bash span_block.sh both          # 两者同时
+SPAN_BLOCK_FILE=/run/novawaf/span.block
+SPAN_INJECT_IFACE=""        # RST 注入出口（空=抓包口；镜像口通常只收不发，视现场而定）
+SPAN_FW_TTL=120             # 联动封禁时长（秒，写入 novawaf:fw:ban 的 ttl 字段）
+
+# ---- 告警 ----
+SPAN_ALERT_ACTION=alert     # 告警 action 标签（旁路未阻断，用 alert 以免与控制台语义混淆）
+SPAN_REALIP_HEADER=""       # 真实客户端 IP 头（如 X-Forwarded-For；空=用抓包源 IP）
+SPAN_VERBOSE=0              # 1 = 逐条打印命中详情
+
+# ---- 运行时 ----
+SPAN_BIN=""                 # 引擎路径（空=<repo>/span/novawaf-span）
+SPAN_LOG=/var/log/novawaf/span.log
+SPAN_STATE_DIR=/run/novawaf
+NOVA_REDIS_HOST=127.0.0.1
+NOVA_REDIS_PORT=6379
+NOVA_REDIS_DB=0
+# NOVA_SECRETS_FILE=/etc/novawaf/novawaf.secrets.enc
+# NOVA_REDIS_PASS=

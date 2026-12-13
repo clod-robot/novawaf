@@ -136,13 +136,23 @@ public:
         return s;
     }
 
+    // 旁路镜像（SPAN）模式：检测到攻击但不具备阻断能力，告警 action 需标为 alert，
+    // 避免控制台把"仅告警"误展示为"已阻断"。默认空串 = 沿用调用方传入的 action（零影响）。
+    void setActionLabel(const std::string& label) {
+        actionLabel_.store(std::make_shared<const std::string>(label),
+                           std::memory_order_release);
+    }
+
     void post(const std::string& ip, const std::string& action, const std::string& ruleId,
               int score, const std::string& path, const std::string& host,
               const std::string& matched) {
         std::string key = ip;
         key.push_back('|');
         key += ruleId;
-        std::string line = buildJson(ip, action, ruleId, score, path, host, matched);
+        auto label = actionLabel_.load(std::memory_order_acquire);
+        std::string line =
+            buildJson(ip, (label && !label->empty()) ? *label : action, ruleId, score, path,
+                      host, matched);
         std::lock_guard<std::mutex> lk(mtx_);
         int64_t now = nowSec();
         auto it = lastSent_.find(key);
@@ -277,6 +287,7 @@ private:
     mutable std::mutex mtx_;
     std::vector<std::string> queue_;
     std::unordered_map<std::string, int64_t> lastSent_;
+    std::atomic<std::shared_ptr<const std::string>> actionLabel_;
     uint64_t suppressed_ = 0;
     uint64_t dropped_ = 0;
     std::thread thread_;

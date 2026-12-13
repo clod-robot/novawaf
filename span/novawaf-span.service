@@ -1,0 +1,29 @@
+[Unit]
+# NovaWAF 旁路镜像（SPAN / TAP）检测引擎（systemd 托管版）
+# 安装：cp 到 /etc/systemd/system/ 后
+#   systemctl daemon-reload && systemctl enable --now novawaf-span
+# 注意：网卡混杂模式由 span_start.sh 负责；直接用 systemd 时需自行
+#   ip link set <镜像口> promisc on
+Description=NovaWAF SPAN Mirror Passive Inspector
+After=network-online.target redis.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Environment=NOVA_REDIS_HOST=127.0.0.1
+Environment=NOVA_REDIS_PORT=6379
+Environment=NOVA_SECRETS_FILE=/etc/novawaf/novawaf.secrets.enc
+# 旁路默认只告警：禁用引擎内建防火墙联动，联动由 span_block.sh 控制
+Environment=NOVA_FW_BAN_DISABLE=1
+Environment=NOVA_SPAN_FW_TTL=120
+Environment=NOVA_SPAN_BLOCK_FILE=/run/novawaf/span.block
+ExecStart=/home/mao/novawaf/span/novawaf-span --conf /etc/novawaf/span.conf
+Restart=always
+RestartSec=1
+RuntimeDirectory=novawaf
+StandardOutput=append:/var/log/novawaf/span.log
+StandardError=append:/var/log/novawaf/span.log
+
+[Install]
+WantedBy=multi-user.target
