@@ -7,6 +7,7 @@
 #include "novawaf/detect/http_model.h"
 #include "novawaf/detect/threat_intel.h"
 
+#include <algorithm>
 #include <cctype>
 #include <memory>
 #include <regex>
@@ -99,29 +100,79 @@ private:
         return false;
     }
 
-    static bool isLiteralToken(const std::string& t) {
-        if (t == "true" || t == "false" || t == "null") return true;
-        if (t.empty()) return false;
-        for (char c : t) if (!isdigit(static_cast<unsigned char>(c))) return false;
-        return true;
-    }
-    static bool isLogicOpToken(const std::string& t) {
-        return t == "or" || t == "and" || t == "xor" || t == "not" ||
-               t == "||" || t == "&&";
-    }
-    // 二元逻辑运算符后跟"表达式起点"（字面量 / select / 另一逻辑运算符）即判定为注入结构。
-    // lex 已把括号/注释/反引号等分隔符折叠，因此 or 后允许任意非字母数字分隔符再接表达式，
-    // 一次覆盖 ' or '1'='1、or 1=1、or(1=1)、or/**/1=1、1||1、or not 1=1 及全角括号变体。
-    static bool hasLogicTautology(const std::string& lex) {
-        std::vector<std::string> tokens;
-        Decoder::tokenizeLex(lex, tokens);
-        for (size_t i = 0; i + 1 < tokens.size(); ++i) {
-            if (!isLogicOpToken(tokens[i])) continue;
-            const std::string& nxt = tokens[i + 1];
-            if (isLiteralToken(nxt) || isLogicOpToken(nxt) || nxt == "select")
-                return true;
+    // ---- 逻辑运算符的语义上下文判定（对齐 OWASP CRS 的 anomaly 累积思路） ----
+    // 旧实现"or/and + 裸字面量即注入"把自然语言枚举一并命中：
+    //   "1 or 2"、"true or false"、"a and b"（复测确认均为确定性误报）。
+    // 现改为加权累积，只有出现真正的 SQL 结构才达到拦截阈值（kLogicScoreThreshold）：
+    //   +3 右侧是完整布尔表达式：引号串 / 括号表达式 / 函数调用 / 比较运算 / select 等
+    //   +2 左侧是"值闭合"上下文（引号、右括号、分号、数字），即典型的 ' or ... 片段
+    //   +1 载荷含 SQL 注释（-- 或 /*），注释本身只出现在 SQL 语义中
+    // 于是 ' or true--（+2 引号闭合 +1 注释）达标，而 1 or 2（仅 +2）不达标。
+    static constexpr int kLogicScoreThreshold = 3;
+
+    static int logicContextScore(const std::string& s) {
+        int score = 0;
+        bool sawOp = false;
+        size_t n = s.size(), i = 0;
+        while (i < n) {
+            // 符号逻辑运算符 || / &&：左侧值闭合 + 右侧是值/表达式起点才计分，
+            // 覆盖 1||1、1&&1 这类永真，又不把代码片段 "a||b"、"a&&b" 误当注入。
+            if ((s[i] == '|' || s[i] == '&') && i + 1 < n && s[i + 1] == s[i]) {
+                size_t p = i + 2;
+                while (p < n && std::isspace(static_cast<unsigned char>(s[p]))) ++p;
+                bool rhsValue = p < n && (std::isalnum(static_cast<unsigned char>(s[p])) ||
+                                          s[p] == '\'' || s[p] == '"' || s[p] == '(');
+                if (rhsValue && Decoder::isValueClosureLeft(s, i)) score = std::max(score, 3);
+                i += 2;
+                continue;
+            }
+            if (!std::isalnum(static_cast<unsigned char>(s[i]))) { ++i; continue; }
+            size_t start = i;
+            while (i < n && std::isalnum(static_cast<unsigned char>(s[i]))) ++i;
+            std::string tok = s.substr(start, i - start);
+            if (tok != "or" && tok != "and" && tok != "xor" && tok != "not") continue;
+            sawOp = true;
+            size_t p = i;
+            while (p < n && std::isspace(static_cast<unsigned char>(s[p]))) ++p;
+            if (startsBooleanExpression(s, p, start)) score = std::max(score, 3);
+            if (Decoder::isValueClosureLeft(s, start)) score += 2;
         }
-        return false;
+        if (sawOp && (s.find("--") != std::string::npos || s.find("/*") != std::string::npos))
+            score += 1;
+        return score;
+    }
+
+    // 运算符右侧是否以"布尔表达式"起始。s 必须是保留引号/括号的归一化文本
+    // （Decoder::normalize），被折叠掉分隔符的 lex 不能用于此处。
+    // opStart 用于函数调用分支的两档收敛（与 Decoder::hasLogicFunctionCall 一致：
+    // 左侧值闭合，或参数区含 SQL 特征），避免 "black or white(1)" 这类自然语言误判。
+    static bool startsBooleanExpression(const std::string& s, size_t p, size_t opStart) {
+        size_t n = s.size();
+        if (p >= n) return false;
+        char c = s[p];
+        if (c == '\'' || c == '"') return true;   // 引号字符串：' or '1'='1
+        if (c == '(') return true;                // 括号表达式：or (id=1)
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') return false;
+        size_t st = p;
+        while (p < n && (std::isalnum(static_cast<unsigned char>(s[p])) ||
+                         s[p] == '_' || s[p] == '.'))
+            ++p;
+        std::string operand = s.substr(st, p - st);
+        if (operand == "select" || operand == "exists" || operand == "case" ||
+            operand == "not" || operand == "xor")
+            return true;
+        size_t q = p;
+        while (q < n && std::isspace(static_cast<unsigned char>(s[q]))) ++q;
+        if (q >= n) return false;                 // 裸操作数结尾：1 or 2 / true or false
+        if (s[q] == '(')                          // 函数调用：or sleep(5) / or if(1=1,1,0)
+            return Decoder::isValueClosureLeft(s, opStart) || Decoder::hasSqlArgFeature(s, q);
+        if (s[q] == '=' || s[q] == '<' || s[q] == '>' || s[q] == '!')
+            return true;                          // 比较运算：or 1=1 / and id>0
+        // 比较关键字：or id like 1 / and x between 1 and 2
+        size_t w = q;
+        while (w < n && (std::isalnum(static_cast<unsigned char>(s[w])) || s[w] == '_')) ++w;
+        std::string kw = s.substr(q, w - q);
+        return kw == "like" || kw == "between" || kw == "in" || kw == "is" || kw == "regexp";
     }
     // token 级 SQL 关键字预筛：任一关键字 token 命中即进入语义二次确认，
     // 取代依赖固定短语的 AC 词典对 or/and/xor/||/&& 的覆盖。
@@ -154,8 +205,10 @@ private:
         if (hasAdjacentKeywords(lex, "union", "select") ||
             s.find("information_schema") != std::string::npos)
             return true;
-        // 逻辑永真：or/and/xor/not/||/&& 后接表达式，覆盖全部二元逻辑关键字的分隔符变体。
-        if (hasLogicTautology(lex)) return true;
+        // 逻辑运算符的语义上下文累积（阈值见 kLogicScoreThreshold）：
+        // 仅 "or/and + 裸字面量" 不计分，需要完整布尔表达式才判定注入，
+        // 消除 "1 or 2" / "true or false" 这类文本枚举误报。
+        if (logicContextScore(s) >= kLogicScoreThreshold) return true;
         // 逻辑运算符 + 任意函数调用：结构判定（or/and/xor/not 后紧跟 <函数名>( ），
         // 任意函数名都命中，不依赖 sleep()/benchmark()/exists() 等黑名单。
         if (Decoder::hasLogicFunctionCall(s)) return true;
@@ -176,9 +229,13 @@ private:
 class XssDetector : public IDetector {
 public:
     XssDetector() {
+        // XSS 的 "<" 只认"危险标签 + on* 事件"两类语义，不做裸 "<" 匹配：
+        // 自定义标签（<hello>、<b>）在业务里常见（模板/富文本/结构化占位符），
+        // 裸尖括号不能作为注入证据。AC 仍作预筛，模式全部是标签级或事件级特征。
         for (auto& p : {"<script", "</script>", "javascript:", "onerror=", "onload=",
                          "onclick=", "onmouseover=", "eval(", "alert(", "document.cookie",
-                         "<iframe", "<img", "vbscript:", "data:text/html"})
+                         "<iframe", "<img", "<svg", "<object", "<embed", "vbscript:",
+                         "data:text/html"})
             ac_.addPattern(p);
         ac_.build();
     }
@@ -204,7 +261,11 @@ private:
 class CommandInjectionDetector : public IDetector {
 public:
     CommandInjectionDetector() {
-        for (auto& p : {";ls", "|ls", "`ls`", "$(", "&&", "||", ">", "<",
+        // 命令注入的 ">" / "<" 只认 shell 重定向语义（"> /"、">/"、">>/"、"2>&1"、"< /"），
+        // 不再用裸尖括号做词典匹配：裸 "<" 会把 <hello>/<b> 这类自定义标签判成命令注入
+        // （复测确认基线 RCE-001 误报根因），裸 ">" 也会命中 "price>100" 之类正常比较。
+        for (auto& p : {";ls", "|ls", "`ls`", "$(", "&&", "||",
+                         "> /", ">/", ">>/", "2>&1", "< /",
                          "/bin/", "/etc/passwd", "wget ", "curl ", "nc ",
                          "bash -i", "python -c", "perl -e", "system(", "exec(",
                          "passthru(", "shell_exec(", "proc_open("})

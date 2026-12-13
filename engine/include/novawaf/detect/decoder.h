@@ -419,9 +419,16 @@ public:
         return out;
     }
 
-    // 尝试 base64 解码：仅当整个串像 base64 且解码结果可打印时才返回，否则空串
+    // 尝试 base64 解码：仅当整个串像 base64 且解码结果是"纯文本"时才返回，否则空串。
+    //
+    // 误报边界（实测回归确认）：短参数值天然会撞上 base64 语法。
+    //   `abc+def=`（8 字符、4 的倍数、全是 base64 字符）会被解成
+    //   0x69 'i' / 0xB7 / 0x3E '>' / 0x75 'u' / 0xE9 —— 旧实现只拒绝 <0x20 的控制字符，
+    //   于是高位乱码里的 '>' 被命令注入检测器当作真实载荷，导致正常样本被判 RCE-001。
+    // 因此解码产物必须落在可打印 ASCII 区间（0x20..0x7E 与 \t\r\n）：
+    //   含任何高位字节即说明原文不是 base64 文本，直接放弃解码，绝不把乱码当载荷参与匹配。
     static std::string tryBase64Decode(const std::string& s) {
-        if (s.size() < 4 || s.size() % 4 != 0) return {};
+        if (s.size() < 8 || s.size() % 4 != 0) return {};
         for (char c : s) {
             if (!isalnum((unsigned char)c) && c != '+' && c != '/' && c != '=')
                 return {};
@@ -439,10 +446,13 @@ public:
                 out.push_back((char)((val >> bits) & 0xFF));
             }
         }
-        // 校验是否可打印（避免把正常文本误判）
-        for (char c : out)
-            if ((unsigned char)c < 0x20 && c != '\t' && c != '\n' && c != '\r')
-                return {};
+        // 校验解码结果是否为纯文本：可打印 ASCII 或常见空白；高位字节一律拒绝
+        // （高位字节说明这是二进制/乱码，不是被编码的文本载荷，参见函数头注释）。
+        for (char c : out) {
+            unsigned char b = (unsigned char)c;
+            if (b >= 0x80) return {};
+            if (b < 0x20 && c != '\t' && c != '\n' && c != '\r') return {};
+        }
         return out;
     }
 
