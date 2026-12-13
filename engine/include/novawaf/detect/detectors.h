@@ -68,6 +68,9 @@ private:
     bool isSqlInjection(const std::string& s, const std::string& lex) {
         // 超长载荷跳过正则（防回溯放大），仅靠 预筛 + 语义判定
         if (s.size() <= 8192 && std::regex_search(s, sqlStrongRe())) return true;
+        // 堆叠查询是结构判定，必须早于词典预筛：预筛不含 shutdown/declare 等语句关键字，
+        // 否则 1;shutdown、1;declare 这类会被预筛挡在语义判定之前。
+        if (hasStackedQuery(s)) return true;
         bool prefilter = ac_.containsAny(s) || ac_.containsAny(lex) || hasSqlKeywordToken(lex);
         return prefilter && looksLikeSql(s, lex);
     }
@@ -189,6 +192,64 @@ private:
         return false;
     }
 
+    // ---- SQL 堆叠查询：分号后接 SQL 语句关键字 ----
+    // 典型形态 1;select 1、1;drop table t、1;shutdown。既有词典与强结构正则只认
+    // 语句内部的关键字组合，堆叠片段整段放行（复测漏检 1;id 同类形态）。
+    // 尾部判定沿用"强上下文才计分"的收敛思路，避免 "note; select the option" 被误判。
+    static bool isSqlStatementKeyword(const std::string& t) {
+        static const char* kKw[] = {"select", "insert", "update", "delete", "drop",  "exec",
+                                    "execute", "alter", "create", "truncate", "grant", "revoke",
+                                    "shutdown", "waitfor", "declare", "call", "replace", "merge"};
+        for (const char* k : kKw)
+            if (t == k) return true;
+        return false;
+    }
+
+    // 语句关键字之后是否呈现 SQL 语句形态（数字/*/括号/引号/注释，或 from/where/into… 等）
+    static bool stackedTailIsSql(const std::string& s, size_t p) {
+        size_t n = s.size();
+        size_t q = p;
+        while (q < n && std::isspace(static_cast<unsigned char>(s[q]))) ++q;
+        if (q >= n) return true;  // 1;shutdown、1;select
+        char c = s[q];
+        if (std::isdigit(static_cast<unsigned char>(c)) || c == '*' || c == '(' ||
+            c == '\'' || c == '"' || c == '-' || c == '#' || c == '@')
+            return true;  // 1;select 1 / select * / select(...) / 注释
+        size_t t = q;
+        while (t < n && (std::isalnum(static_cast<unsigned char>(s[t])) || s[t] == '_' ||
+                         s[t] == '@'))
+            ++t;
+        std::string arg = s.substr(q, t - q);
+        static const char* kTail[] = {"from",   "where", "into",     "set",      "table",
+                                      "tables", "database", "databases", "values", "dual",
+                                      "all",    "distinct", "top",   "version",  "user",
+                                      "current_user", "sleep", "benchmark", "union"};
+        for (const char* k : kTail)
+            if (arg == k) return true;
+        return false;
+    }
+
+    static bool hasStackedQuery(const std::string& s) {
+        if (s.find(';') == std::string::npos) return false;
+        size_t n = s.size();
+        for (size_t i = 0; i + 1 < n; ++i) {
+            if (s[i] != ';') continue;
+            size_t p = i + 1;
+            while (p < n && std::isspace(static_cast<unsigned char>(s[p]))) ++p;
+            size_t ws = p;
+            while (p < n && (std::isalnum(static_cast<unsigned char>(s[p])) || s[p] == '_')) ++p;
+            if (p == ws) continue;
+            std::string kw = s.substr(ws, p - ws);
+            if (!isSqlStatementKeyword(kw)) continue;
+            // 语句尾本身即完整语义的关键字（shutdown/exec/waitfor…），无需再看尾部
+            if (kw == "shutdown" || kw == "waitfor" || kw == "exec" || kw == "execute" ||
+                kw == "declare" || kw == "call" || kw == "grant" || kw == "revoke")
+                return true;
+            if (stackedTailIsSql(s, p)) return true;
+        }
+        return false;
+    }
+
     bool looksLikeSql(const std::string& s, const std::string& lex) {
         bool hasKw = s.find("select") != std::string::npos ||
                      s.find("union") != std::string::npos ||
@@ -264,7 +325,9 @@ public:
         // 命令注入的 ">" / "<" 只认 shell 重定向语义（"> /"、">/"、">>/"、"2>&1"、"< /"），
         // 不再用裸尖括号做词典匹配：裸 "<" 会把 <hello>/<b> 这类自定义标签判成命令注入
         // （复测确认基线 RCE-001 误报根因），裸 ">" 也会命中 "price>100" 之类正常比较。
-        for (auto& p : {";ls", "|ls", "`ls`", "$(", "&&", "||",
+        // 同理去掉裸 "&&"/"||"：查询串里 "a=1&&b=2" 很常见，而 "&&cat /etc/shadow" 这类
+        // 真实注入由结构规则（分隔符 + 命令关键字）覆盖，无需短语词典。
+        for (auto& p : {";ls", "|ls", "`ls`", "$(",
                          "> /", ">/", ">>/", "2>&1", "< /",
                          "/bin/", "/etc/passwd", "wget ", "curl ", "nc ",
                          "bash -i", "python -c", "perl -e", "system(", "exec(",
@@ -282,11 +345,112 @@ public:
             if (ac_.containsAny(norm)) {
                 return {Action::BLOCK, "RCE-001", "RCE", "Command injection / RCE detected", norm};
             }
+            // 结构判定：分隔符 + 命令关键字。词典预筛只能覆盖固定短语，攻击者换命令名
+            // （|id、`id`、1;id、;whoami …）即可绕过，故补一层与命令名无关的结构规则。
+            if (shellStructureScore(payload) >= kShellScoreThreshold) {
+                return {Action::BLOCK, "RCE-002", "RCE",
+                        "Shell command executed after separator", norm};
+            }
         }
         return {};
     }
 
 private:
+    // ---- 结构判定：命令分隔符（; | & 反引号 $( 换行）+ 命令关键字 ----
+    // 打分口径（阈值 3）：
+    //   +3 命令后是强上下文：另一个分隔符/重定向/引号、绝对路径、-选项、通配、数字参数
+    //   +2 命令后是普通单词（散文形态，如 "cats; id like dogs"）或命令即结尾
+    //   +1 分隔符左侧是值闭合（数字/引号/右括号/= 等）或分隔符位于载荷起始
+    // 于是 1;id、|id、`id`、;cat /etc/passwd 命中，而散文里的 id/select 不计分。
+    static constexpr int kShellScoreThreshold = 3;
+
+    // 命令关键字词典：只收常见系统/shell 命令，按完整 token 比较
+    // （因此 "said" 不会命中 "id"，"java" 这类歧义词靠"裸结尾不加分"兜住）。
+    static bool isCommandWord(const std::string& t) {
+        static const char* kCmds[] = {
+            "id", "whoami", "cat", "ls", "dir", "sh", "bash", "zsh", "dash", "nc", "ncat",
+            "netcat", "wget", "curl", "ping", "telnet", "ssh", "scp", "sftp", "ftp", "dig",
+            "nslookup", "python", "python3", "perl", "ruby", "php", "node", "java", "gcc",
+            "rm", "cp", "mv", "mkdir", "rmdir", "touch", "ln", "chmod", "chown", "chattr",
+            "echo", "printf", "sleep", "kill", "killall", "pkill", "ps", "top", "env",
+            "export", "uname", "hostname", "ifconfig", "ip", "netstat", "ss", "route", "arp",
+            "tar", "unzip", "gzip", "zip", "base64", "xxd", "od", "strings", "find", "grep",
+            "awk", "sed", "head", "tail", "sort", "uniq", "wc", "cut", "tr", "xargs", "tee",
+            "dd", "mount", "umount", "crontab", "sudo", "su", "passwd", "useradd", "systemctl",
+            "service", "reboot", "shutdown", "docker", "kubectl", "nmap", "sqlmap", "busybox",
+            "which", "whereis", "locate", "getent", "readlink", "stat", "file", "tcpdump",
+            "cmd", "powershell", "certutil", "bitsadmin"};
+        for (const char* c : kCmds)
+            if (t == c) return true;
+        return false;
+    }
+
+    // 分隔符识别：返回分隔符长度（0 = 不是分隔符）。$$ 不在此列，避免误吃模板变量。
+    static size_t separatorLen(const std::string& s, size_t i) {
+        char c = s[i];
+        if (c == ';' || c == '|' || c == '&' || c == '`') return 1;
+        if (c == '$' && i + 1 < s.size() && s[i + 1] == '(') return 2;
+        if (c == '\n' || c == '\r') return 1;
+        return 0;
+    }
+
+    static bool isValueLikeLeft(const std::string& s, size_t i) {
+        if (i == 0) return true;  // 载荷起始即为命令（|id、`id`、;id）
+        char c = s[i - 1];
+        return std::isdigit(static_cast<unsigned char>(c)) || c == '\'' || c == '"' ||
+               c == ')' || c == ']' || c == '}' || c == '=' || c == ';' || c == '|' ||
+               c == '&' || c == '`';
+    }
+
+    // 命令名之后的上下文强度：3 = 明确的命令参数形态，2 = 普通单词/结尾（弱信号）
+    static int commandTailScore(const std::string& s, size_t p) {
+        size_t n = s.size();
+        size_t q = p;
+        while (q < n && (s[q] == ' ' || s[q] == '\t')) ++q;
+        if (q >= n) return 2;  // 命令即结尾：裸命令，靠左侧值闭合加分才达标
+        char c = s[q];
+        if (c == ';' || c == '|' || c == '&' || c == '>' || c == '<' || c == ')' ||
+            c == '`' || c == '\'' || c == '"' || c == '\n' || c == '\r' || c == '/' ||
+            c == '-' || c == '*' || c == '$' || std::isdigit(static_cast<unsigned char>(c)))
+            return 3;  // 另一个分隔符/重定向/路径/选项/通配/变量/数字参数
+        size_t t = q;
+        while (t < n && (std::isalnum(static_cast<unsigned char>(s[t])) || s[t] == '_' ||
+                         s[t] == '-' || s[t] == '.' || s[t] == '/'))
+            ++t;
+        std::string arg = s.substr(q, t - q);
+        if (!arg.empty() && (arg[0] == '/' || arg[0] == '-' || arg[0] == '.')) return 3;
+        if (arg.compare(0, 4, "http") == 0) return 3;
+        bool allDigits = !arg.empty();
+        for (char ch : arg)
+            if (!std::isdigit(static_cast<unsigned char>(ch))) { allDigits = false; break; }
+        return allDigits ? 3 : 2;
+    }
+
+    static int shellStructureScore(const std::string& payload) {
+        // 用 evasionNormalize（URL 解码多层 + NFKC + 小写，保留分隔符）而不是 normalize：
+        // normalize 会把换行/制表折叠成空格、把注释块抹掉，换行分隔符形态会丢失。
+        std::string s = Decoder::evasionNormalize(payload);
+        if (s.find_first_of(";|&`$") == std::string::npos && s.find('\n') == std::string::npos)
+            return 0;  // 快速排除：无任何分隔符候选
+        int best = 0;
+        for (size_t i = 0, n = s.size(); i < n; ++i) {
+            size_t sl = separatorLen(s, i);
+            if (!sl) continue;
+            size_t p = i + sl;
+            while (p < n && (s[p] == ' ' || s[p] == '\t' || s[p] == '\n' || s[p] == '\r')) ++p;
+            size_t ws = p;
+            while (p < n && (std::isalnum(static_cast<unsigned char>(s[p])) ||
+                             s[p] == '_' || s[p] == '-'))
+                ++p;
+            if (p == ws) continue;
+            if (!isCommandWord(s.substr(ws, p - ws))) continue;
+            int score = commandTailScore(s, p);
+            if (isValueLikeLeft(s, i)) ++score;
+            if (score > best) best = score;
+        }
+        return best;
+    }
+
     AcAutomaton ac_;
 };
 
