@@ -196,6 +196,15 @@ done
 [ "$n_ports" -eq 2 ] && ok "br0 仅含 2 个业务口: ${ENS[*]}" || bad "br0 端口数 $n_ports"
 [ "$has_mgmt" -eq 0 ] && ok "管理口未入桥" || bad "管理口被误加入桥"
 
+hdr "T10 keep-alive 复用连接：二次请求仍受检"
+out=$(ip netns exec "$NS_C" curl -s -o /dev/null -w '%{http_code} ' --max-time 4 \
+      "http://$IP_S:$PORT/" "http://$IP_S:$PORT/?q='a'='a" 2>/dev/null)
+echo "    codes: [$out]"
+first=$(echo "$out" | awk '{print $1}')
+second=$(echo "$out" | awk '{print $2}')
+[ "$first" = "200" ] && ok "同连接首个请求 200" || bad "同连接首个请求 $first"
+[ "${second:-000}" != "200" ] && ok "同连接第二个攻击请求被拦（${second:-无响应}）" || bad "同连接第二个请求未被拦"
+
 hdr "T9 一键回滚（摘桥恢复直通）"
 bash "$REPO_ROOT/bridge/bridge_rollback.sh" --full >/dev/null 2>&1
 if ip link show "$BR" >/dev/null 2>&1; then bad "br0 未拆除"; else ok "br0 已拆除"; fi

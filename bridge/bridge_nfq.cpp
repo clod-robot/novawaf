@@ -510,6 +510,7 @@ struct Flow {
     bool seqInit = false;
     bool allowed = false;
     bool blocked = false;
+    bool http = false;   // 已确认是 HTTP 流（非 HTTP 流永不复检，避免误判随机字节）
     std::vector<VerdictPacket> held;
     int64_t firstHoldMs = 0;
     int64_t lastMs = 0;
@@ -600,6 +601,15 @@ void decide(FlowKey key, Flow& f, bool forcePartial, const uint8_t* frame = null
     releaseHeld(f, NF_ACCEPT);
 }
 
+// 载荷是否以 HTTP 方法名 + 空格开头（用于 keep-alive 连接上的新请求识别）
+bool startsWithMethod(const uint8_t* d, size_t n) {
+    if (n < 4) return false;
+    size_t sp = 0;
+    while (sp < n && sp < 12 && d[sp] != ' ') ++sp;
+    if (sp == 0 || sp >= n || d[sp] != ' ') return false;
+    return isHttpMethodToken(std::string(reinterpret_cast<const char*>(d), sp));
+}
+
 void handlePacket(const VerdictPacket& vp, const uint8_t* data, size_t len, int ifindex) {
     g_stats.pkts.fetch_add(1, std::memory_order_relaxed);
     L4View l4;
@@ -626,6 +636,14 @@ void handlePacket(const VerdictPacket& vp, const uint8_t* data, size_t len, int 
         if (g_dryRun) nfqVerdict(vp, NF_ACCEPT);
         else nfqVerdict(vp, NF_DROP);
         return;
+    }
+    // keep-alive 复用连接：放行过的 HTTP 流遇到新的请求起始行时重新进入检测，
+    // 避免“首个请求干净 → 后续请求全部直通”的绕过。
+    if (f.allowed && f.http && startsWithMethod(l4.payload, l4.payloadLen)) {
+        f.allowed = false;
+        f.buf.clear();
+        f.nextSeq = l4.seq;
+        f.seqInit = true;
     }
     if (f.allowed) {
         nfqVerdict(vp, NF_ACCEPT);
@@ -664,6 +682,7 @@ void handlePacket(const VerdictPacket& vp, const uint8_t* data, size_t len, int 
         releaseHeld(f, NF_ACCEPT);
         return;
     }
+    f.http = true;
     if (f.buf.size() > 64 * 1024) {  // 超长请求（大上传）：放弃准确检测，放行
         g_stats.bypass.fetch_add(1, std::memory_order_relaxed);
         f.allowed = true;
