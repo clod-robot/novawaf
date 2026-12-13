@@ -13,6 +13,9 @@ node_modules/
 xdp/*.o
 xdp/*.ll
 
+# 旁路镜像（SPAN）抓包引擎构建产物
+span/novawaf-span
+
 # IDE
 .vs/
 .vscode/
