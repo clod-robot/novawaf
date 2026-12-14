@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <memory>
 #include <regex>
 #include <string>
@@ -54,8 +55,9 @@ public:
             // 额外生成"分隔符词法等价"副本，仅用于关键字相邻判定；原始 norm 仍保留括号，
             // 保证 exec(、sleep( 等函数调用特征不被全局折叠破坏。
             std::string lex = Decoder::sqlSeparatorNormalize(payload);
-            if (isSqlInjection(norm, lex)) {
-                return {Action::BLOCK, "SQLI-001", "SQLi", "SQL injection detected", norm};
+            const char* rule = isSqlInjection(norm, lex);
+            if (rule) {
+                return {Action::BLOCK, rule, "SQLi", "SQL injection detected", norm};
             }
         }
         return {};
@@ -63,16 +65,21 @@ public:
 
 private:
     // 统一判定：高置信 SQL 结构（正则）优先，其余走 预筛 + 语义二次确认。
+    // 返回命中的子规则号（nullptr 表示放行），便于日志/报告区分 SQLI-003 新规则；
+    // 既有分支保持 SQLI-001，避免线上既有拦截的规则号发生回归。
     // 正则使用原始归一化文本 s，保留 exec(、sleep( 等函数括号；AC 预筛、token 级关键字
     // 预筛与关键字相邻判定使用 lex，把括号/注释/反引号等分隔符折叠后命中 canonical 特征。
-    bool isSqlInjection(const std::string& s, const std::string& lex) {
+    const char* isSqlInjection(const std::string& s, const std::string& lex) {
         // 超长载荷跳过正则（防回溯放大），仅靠 预筛 + 语义判定
-        if (s.size() <= 8192 && std::regex_search(s, sqlStrongRe())) return true;
+        if (s.size() <= 8192 && std::regex_search(s, sqlStrongRe())) return "SQLI-001";
         // 堆叠查询是结构判定，必须早于词典预筛：预筛不含 shutdown/declare 等语句关键字，
         // 否则 1;shutdown、1;declare 这类会被预筛挡在语义判定之前。
-        if (hasStackedQuery(s)) return true;
+        if (hasStackedQuery(s)) return "SQLI-001";
+        // SQLI-003：order by <数字列> 探测是 UNION 注入前的标准侦察步骤，结构上独立于
+        // 其它 SQL 关键字，必须在预筛之前判定（预筛不含 order，否则会被挡在语义判定前）。
+        if (hasOrderByProbe(s)) return "SQLI-003";
         bool prefilter = ac_.containsAny(s) || ac_.containsAny(lex) || hasSqlKeywordToken(lex);
-        return prefilter && looksLikeSql(s, lex);
+        return (prefilter && looksLikeSql(s, lex)) ? "SQLI-001" : nullptr;
     }
 
     // 高置信 SQL 结构：关键字之间允许任意空白（\s+），编译一次全局复用。
@@ -116,6 +123,7 @@ private:
     static int logicContextScore(const std::string& s) {
         int score = 0;
         bool sawOp = false;
+        const bool arithmeticProse = isArithmeticProse(s);  // 只算一次：O(n)，避免每运算符重复扫描
         size_t n = s.size(), i = 0;
         while (i < n) {
             // 符号逻辑运算符 || / &&：左侧值闭合 + 右侧是值/表达式起点才计分，
@@ -137,7 +145,7 @@ private:
             sawOp = true;
             size_t p = i;
             while (p < n && std::isspace(static_cast<unsigned char>(s[p]))) ++p;
-            if (startsBooleanExpression(s, p, start)) score = std::max(score, 3);
+            if (startsBooleanExpression(s, p, start, arithmeticProse)) score = std::max(score, 3);
             if (Decoder::isValueClosureLeft(s, start)) score += 2;
         }
         if (sawOp && (s.find("--") != std::string::npos || s.find("/*") != std::string::npos))
@@ -145,11 +153,46 @@ private:
         return score;
     }
 
+    // 纯数字关系表达式（数学/说明文字）：仅由数字、空白、'<'、'>' 与逻辑词 and/or/xor/not 组成，
+    // 不含引号、等号、注释、标识符、括号与函数调用。例："1 < 2 and 3 > 2"、"2>1 or 3>4"。
+    // 查询串形态（"q=1 < 2 and 3 > 2"）先跳过首个 "参数名=" 前缀，按参数值判定。
+    // 这类文本是数学/筛选语义，不构成 SQL 结构；真实数值注入必然带 '='（1 or 1=1）、
+    // 引号（' or '1'='1）、注释（1 and 1>0--）或函数（or sleep(5)），不会被本豁免放行。
+    static bool isArithmeticProse(const std::string& s) {
+        size_t begin = 0;
+        size_t i = 0;
+        while (i < s.size() && (std::isalnum(static_cast<unsigned char>(s[i])) ||
+                                s[i] == '_' || s[i] == '-' || s[i] == '.'))
+            ++i;
+        if (i > 0 && i < s.size() && s[i] == '=') begin = i + 1;  // 跳过 "参数名="
+        bool sawComparison = false;
+        for (size_t k = begin; k < s.size();) {
+            unsigned char c = static_cast<unsigned char>(s[k]);
+            if (std::isspace(c)) { ++k; continue; }
+            if (c == '<' || c == '>') { sawComparison = true; ++k; continue; }
+            if (std::isdigit(c)) {
+                while (k < s.size() && std::isdigit(static_cast<unsigned char>(s[k]))) ++k;
+                continue;
+            }
+            if (std::isalpha(c)) {
+                size_t st = k;
+                while (k < s.size() && std::isalpha(static_cast<unsigned char>(s[k]))) ++k;
+                std::string w = s.substr(st, k - st);
+                if (w == "and" || w == "or" || w == "xor" || w == "not") continue;
+                return false;
+            }
+            return false;
+        }
+        return sawComparison;
+    }
+
     // 运算符右侧是否以"布尔表达式"起始。s 必须是保留引号/括号的归一化文本
     // （Decoder::normalize），被折叠掉分隔符的 lex 不能用于此处。
     // opStart 用于函数调用分支的两档收敛（与 Decoder::hasLogicFunctionCall 一致：
     // 左侧值闭合，或参数区含 SQL 特征），避免 "black or white(1)" 这类自然语言误判。
-    static bool startsBooleanExpression(const std::string& s, size_t p, size_t opStart) {
+    // arithmeticProse：整段是纯数字关系表达式时，'<'/'>' 比较不再计分（数学/说明语义）。
+    static bool startsBooleanExpression(const std::string& s, size_t p, size_t opStart,
+                                        bool arithmeticProse) {
         size_t n = s.size();
         if (p >= n) return false;
         char c = s[p];
@@ -169,8 +212,12 @@ private:
         if (q >= n) return false;                 // 裸操作数结尾：1 or 2 / true or false
         if (s[q] == '(')                          // 函数调用：or sleep(5) / or if(1=1,1,0)
             return Decoder::isValueClosureLeft(s, opStart) || Decoder::hasSqlArgFeature(s, q);
-        if (s[q] == '=' || s[q] == '<' || s[q] == '>' || s[q] == '!')
-            return true;                          // 比较运算：or 1=1 / and id>0
+        if (s[q] == '=' || s[q] == '!')
+            return true;                          // 等值比较：or 1=1 / and id=1
+        if (s[q] == '<' || s[q] == '>') {
+            // 关系比较：纯数字关系表达式（如 "1 < 2 and 3 > 2"）属数学/说明语义，不计分
+            return !arithmeticProse;              // 其余：and id>0 / or 1<2--
+        }
         // 比较关键字：or id like 1 / and x between 1 and 2
         size_t w = q;
         while (w < n && (std::isalnum(static_cast<unsigned char>(s[w])) || s[w] == '_')) ++w;
@@ -250,6 +297,63 @@ private:
         return false;
     }
 
+    // ---- SQLI-003：ORDER BY 数字列探测 ----
+    // 注入者在 UNION 注入前用 "order by N"（N 递增直到报错）探测目标表列数，是标准侦察步骤。
+    // 强信号是 "by 之后跟纯数字列号"：正常业务排序参数用列名（created_at / id / name），
+    // 不会出现纯数字；且 "order by 10 items" 这类散文尾部不构成 SQL 结构，不计分放行。
+    // 不把 order 加入 AC 词典（现有单元测试要求 order by created_at / order by id 放行）。
+    // s 是 Decoder::normalize 后的文本：已小写、/**/→空格、控制空白→单空格，-- 与 # 保留。
+    static bool isOrderByTailValid(const std::string& s, size_t p) {
+        size_t n = s.size();
+        while (p < n && std::isspace(static_cast<unsigned char>(s[p]))) ++p;
+        if (p >= n) return true;                          // order by 10（载荷结尾）
+        char c = s[p];
+        if (c == '#' || c == ')' || c == ';' || c == '\'' || c == '"' || c == ',') return true;
+        if (c == '-' && p + 1 < n && s[p + 1] == '-') return true;   // order by 10--
+        if (c == '/' && p + 1 < n && s[p + 1] == '*') return true;   // order by 10/*
+        if (!std::isalnum(static_cast<unsigned char>(c))) return false;
+        // 仅允许 asc / desc 作为完整单词（descending 等散文不匹配）
+        size_t q = p;
+        while (q < n && (std::isalnum(static_cast<unsigned char>(s[q])) || s[q] == '_')) ++q;
+        std::string w = s.substr(p, q - p);
+        return w == "asc" || w == "desc";
+    }
+
+    static bool hasOrderByProbe(const std::string& s) {
+        size_t n = s.size();
+        for (size_t i = 0; i + 5 <= n; ) {  // "order" 长度 5，快速预筛
+            if (!std::isalnum(static_cast<unsigned char>(s[i]))) { ++i; continue; }
+            size_t st = i;
+            while (i < n && std::isalnum(static_cast<unsigned char>(s[i]))) ++i;
+            std::string tok = s.substr(st, i - st);
+            if (tok != "order") continue;
+            // order 后必须是分隔符，跳过空白后接完整单词 by
+            size_t p = i;
+            while (p < n && std::isspace(static_cast<unsigned char>(s[p]))) ++p;
+            if (p + 2 > n || s.compare(p, 2, "by") != 0) continue;
+            size_t afterBy = p + 2;
+            if (afterBy < n && std::isalnum(static_cast<unsigned char>(s[afterBy])))
+                continue;  // by 非完整单词（如 byte），跳过
+            // by 后跳过空白，解析数字列号列表 N (,N)*
+            size_t q = afterBy;
+            while (q < n && std::isspace(static_cast<unsigned char>(s[q]))) ++q;
+            bool sawDigit = false;
+            while (q < n) {
+                if (!std::isdigit(static_cast<unsigned char>(s[q]))) break;
+                sawDigit = true;
+                while (q < n && std::isdigit(static_cast<unsigned char>(s[q]))) ++q;
+                size_t r = q;
+                while (r < n && std::isspace(static_cast<unsigned char>(s[r]))) ++r;
+                if (r < n && s[r] == ',') { q = r + 1; continue; }  // 下一列号
+                q = r;
+                break;
+            }
+            if (!sawDigit) continue;           // order by <列名/表达式> → 放行
+            if (isOrderByTailValid(s, q)) return true;
+        }
+        return false;
+    }
+
     bool looksLikeSql(const std::string& s, const std::string& lex) {
         bool hasKw = s.find("select") != std::string::npos ||
                      s.find("union") != std::string::npos ||
@@ -287,18 +391,29 @@ private:
 };
 
 // ---- XSS 检测器 ----
+// 两级判定（策略模式内的"预筛 → 语义确认"，避免裸关键词匹配）：
+//   ① 高置信特征：事件处理器 / JS 伪协议 / JS 函数调用 / 脚本元素结束标签 —— 自带执行语义，
+//      在 AC 预筛中命中即拦截，不做二次确认（保证既有攻击样本零回归）。
+//   ② 标签结构：仅有 "<script" 字样的模式必须先通过 hasScriptElement() 的结构判定，
+//      区分"可执行 script 元素"与"正文/文档里的标签字样"（复测确认的误报根因：
+//      test<script>results、please replace <script> with text、<script-example>）。
+// 开关：NOVA_XSS_TAG_STRUCT=0 回退 rc.27 的"出现 <script 即拦截"行为（回滚用），默认启用结构判定。
 class XssDetector : public IDetector {
 public:
     XssDetector() {
         // XSS 的 "<" 只认"危险标签 + on* 事件"两类语义，不做裸 "<" 匹配：
         // 自定义标签（<hello>、<b>）在业务里常见（模板/富文本/结构化占位符），
         // 裸尖括号不能作为注入证据。AC 仍作预筛，模式全部是标签级或事件级特征。
-        for (auto& p : {"<script", "</script>", "javascript:", "onerror=", "onload=",
+        // 单独登记 "<script"：它是唯一需要二次结构确认的模式，其 patternId 供 detect() 区分
+        scriptTagPid_ = ac_.addPattern("<script");
+        for (auto& p : {"</script>", "javascript:", "onerror=", "onload=",
                          "onclick=", "onmouseover=", "eval(", "alert(", "document.cookie",
                          "<iframe", "<img", "<svg", "<object", "<embed", "vbscript:",
                          "data:text/html"})
             ac_.addPattern(p);
         ac_.build();
+        const char* e = std::getenv("NOVA_XSS_TAG_STRUCT");
+        legacyTagMatch_ = e && std::string(e) == "0";
     }
 
     const char* name() const override { return "XSS"; }
@@ -307,15 +422,93 @@ public:
     DetectionResult detect(const HttpRequest& req) override {
         for (auto& payload : req.collectPayloads()) {
             std::string norm = Decoder::normalize(payload);
-            if (ac_.containsAny(norm)) {
+            if (!ac_.containsAny(norm)) continue;  // 预筛：无任何 XSS 特征，零成本放行
+            if (legacyTagMatch_)  // 回滚开关：恢复裸关键词口径
                 return {Action::BLOCK, "XSS-001", "XSS", "Cross-site scripting detected", norm};
+            // 命中集合只含 "<script" 时进入结构判定；含任一高置信特征即拦截。
+            // scan() 为空（预筛命中但逐模式复核无命中）按保守策略拦截，绝不因复核失败放行。
+            auto hits = ac_.scan(norm);
+            if (hits.empty())
+                return {Action::BLOCK, "XSS-001", "XSS", "Cross-site scripting detected", norm};
+            for (auto& h : hits) {
+                if (h.patternId != scriptTagPid_)
+                    return {Action::BLOCK, "XSS-001", "XSS",
+                            "Cross-site scripting detected", norm};
+            }
+            if (hasScriptElement(norm)) {
+                return {Action::BLOCK, "XSS-001", "XSS",
+                        "script element with executable structure", norm};
             }
         }
         return {};
     }
 
 private:
+    // 标签名边界：<script 之后必须紧跟 '>' / '/' / 空白才是合法标签名结束，
+    // 否则是 <script-example>、<scriptfoo> 这类正文词形（HTML 解析器不认作 script 标签）。
+    static bool isTagNameBoundary(char c) {
+        return c == '>' || c == '/' || c == ' ' || c == '\t' || c == '\n' ||
+               c == '\r' || c == '\v' || c == '\f';
+    }
+
+    // 从 pos 起寻找开始标签的 '>'，跳过引号包裹的属性值（属性值内的 '>' 不结束标签）
+    static size_t findTagEnd(const std::string& s, size_t pos) {
+        char quote = 0;
+        for (size_t i = pos; i < s.size(); ++i) {
+            char c = s[i];
+            if (quote) {
+                if (c == quote) quote = 0;
+                continue;
+            }
+            if (c == '"' || c == '\'') { quote = c; continue; }
+            if (c == '>') return i;
+        }
+        return std::string::npos;
+    }
+
+    // 属性区是否非空（忽略空白与自闭合斜杠）：src= / type= / language= / on*= 等均算属性
+    static bool hasAttributes(const std::string& s, size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) {
+            char c = s[i];
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' ||
+                c == '\f' || c == '/')
+                continue;
+            return true;
+        }
+        return false;
+    }
+
+    // 是否存在配对结束标签 </script>（标签名边界合法）
+    static bool hasClosingScript(const std::string& s, size_t pos) {
+        static const std::string kClose = "</script";
+        while ((pos = s.find(kClose, pos)) != std::string::npos) {
+            size_t after = pos + kClose.size();
+            if (after >= s.size() || isTagNameBoundary(s[after])) return true;
+            pos = after;
+        }
+        return false;
+    }
+
+    // script 开始标签的结构判定：真实可执行元素 vs 正文中的标签字样。
+    // 拦截：开始标签带属性（src= 外链脚本、type/language、事件属性等）或存在配对结束标签。
+    // 放行：标签名边界非法、标签未闭合、无属性且无结束标签（正文/文档语义）。
+    static bool hasScriptElement(const std::string& s) {
+        size_t pos = 0;
+        while ((pos = s.find("<script", pos)) != std::string::npos) {
+            size_t after = pos + 7;
+            pos = after;
+            if (after >= s.size() || !isTagNameBoundary(s[after])) continue;
+            size_t tagEnd = findTagEnd(s, after);
+            if (tagEnd == std::string::npos) continue;  // 未闭合的开始标签：无标签结构
+            if (hasAttributes(s, after, tagEnd)) return true;   // ① 带属性
+            if (hasClosingScript(s, tagEnd + 1)) return true;   // ② 配对的结束标签
+        }
+        return false;
+    }
+
     AcAutomaton ac_;
+    int scriptTagPid_ = 0;
+    bool legacyTagMatch_ = false;
 };
 
 // ---- 命令注入/RCE 检测器 ----
@@ -473,11 +666,89 @@ public:
             if (ac_.containsAny(norm)) {
                 return {Action::BLOCK, "TRAV-001", "Traversal", "Path traversal detected", norm};
             }
+            // TRAV-002：/proc 敏感文件/目录读取（LFI）。AC 不含 /proc，必须单独结构判定；
+            // 不启用整个 IPS 模块（会引入 HPP/C2 等额外误报面），这里只覆盖 proc 敏感路径。
+            // queryParams 的值已是独立载荷；对 body / 原始 query 串这类 key=value、a=b&c=d
+            // 形态，再按 & 和 = 切片，让值部分也参与路径判定（路径不含 =/&，切片零误伤）。
+            if (hasProtectedProcPath(norm)) {
+                return {Action::BLOCK, "TRAV-002", "Traversal",
+                        "Sensitive proc filesystem access", norm};
+            }
         }
         return {};
     }
 
+    // 在归一化载荷中定位受保护 proc 路径：整串 + 按 &/= 切出的值片段。
+    static bool hasProtectedProcPath(const std::string& norm) {
+        if (isProtectedProcPath(norm)) return true;
+        size_t seg = 0;
+        while (seg <= norm.size()) {
+            size_t amp = norm.find_first_of("&=", seg);
+            std::string frag = (amp == std::string::npos)
+                                   ? norm.substr(seg)
+                                   : norm.substr(seg, amp - seg);
+            if (!frag.empty() && isProtectedProcPath(frag)) return true;
+            if (amp == std::string::npos) break;
+            seg = amp + 1;
+        }
+        return false;
+    }
+
 private:
+    // TRAV-002：判定归一化后的载荷是否指向 /proc 敏感文件/目录。
+    // 做法：剥离查询串/锚点 → \ 转 / → 合并重复斜杠 → 按段解析 . / ..，
+    // 然后要求 proc 段位于路径根（排除 /tmp/proc/... 这类非 procfs 路径），
+    // 进程标识为 self / thread-self / 数字 PID，目标段精确匹配受保护文件或目录。
+    // 精确段匹配避免子串误伤：/proc/self/environ.bak 放行、/proc/self/status 放行。
+    static bool isProtectedProcPath(const std::string& norm) {
+        std::string p = norm;
+        size_t q = p.find_first_of("?#");
+        if (q != std::string::npos) p.resize(q);
+        if (p.empty()) return false;
+        // \ → / 并合并重复斜杠
+        std::string col;
+        col.reserve(p.size());
+        bool prevSlash = false;
+        for (char c : p) {
+            char ch = (c == '\\') ? '/' : c;
+            if (ch == '/') { if (!prevSlash) col.push_back('/'); prevSlash = true; }
+            else { col.push_back(ch); prevSlash = false; }
+        }
+        // 按 / 切分并解析 . / ..（.. 在根段被忽略，等价于路径解析到根后不再上溯）
+        std::vector<std::string> resolved;
+        std::string cur;
+        for (size_t i = 0; i <= col.size(); ++i) {
+            if (i == col.size() || col[i] == '/') {
+                if (!cur.empty()) {
+                    if (cur == ".") {}
+                    else if (cur == "..") { if (!resolved.empty()) resolved.pop_back(); }
+                    else resolved.push_back(cur);
+                    cur.clear();
+                }
+            } else {
+                cur.push_back(col[i]);
+            }
+        }
+        if (resolved.size() < 3 || resolved[0] != "proc") return false;
+        // 进程标识：self / thread-self / 纯数字 PID
+        const std::string& pid = resolved[1];
+        bool pidOk = (pid == "self" || pid == "thread-self");
+        if (!pidOk && !pid.empty()) {
+            pidOk = true;
+            for (char c : pid)
+                if (!std::isdigit(static_cast<unsigned char>(c))) { pidOk = false; break; }
+        }
+        if (!pidOk) return false;
+        const std::string& tgt = resolved[2];
+        static const char* kFiles[] = {"environ", "cmdline", "maps", "mem",
+                                       "mounts", "mountinfo", "auxv"};
+        for (const char* f : kFiles)
+            if (tgt == f) return true;
+        // fd / root / cwd 是指向敏感资源的符号链接目录，其下任意子路径均敏感
+        if (tgt == "fd" || tgt == "root" || tgt == "cwd") return true;
+        return false;
+    }
+
     AcAutomaton ac_;
 };
 

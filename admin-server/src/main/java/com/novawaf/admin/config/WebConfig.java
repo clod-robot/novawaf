@@ -54,7 +54,12 @@ public class WebConfig implements WebMvcConfigurer {
                 .addResolver(new PathResourceResolver() {
                     @Override
                     protected Resource getResource(String resourcePath, Resource location) throws IOException {
-                        Resource r = location.createRelative(resourcePath);
+                        // Spring 已完成 URL 解码，这里必须拒绝 "../" 与反斜杠形式，
+                        // 否则 location.createRelative() 会沿相对路径逃出 classpath:/static/，
+                        // 可能把 jar 内 application.yml 等配置作为静态文件返回。
+                        String safePath = resourcePath.replace('\\', '/');
+                        if (safePath.startsWith("/") || safePath.contains("..")) return null;
+                        Resource r = location.createRelative(safePath);
                         if (r.exists() && r.isReadable()) return r;
                         // API 路径交还给控制器；其余回退 SPA 入口
                         if (resourcePath.startsWith("api/") || resourcePath.startsWith("api\\")) {

@@ -35,6 +35,9 @@ public class WafController {
     public Result<Map<String, Object>> logs(@RequestParam(defaultValue = "1") int page,
                                             @RequestParam(defaultValue = "20") int size,
                                             @RequestParam(required = false) String keyword) {
+        // 同时约束上下界：负值会让分页偏移量变成负数并触发 500。
+        if (page < 1) page = 1;
+        if (size < 1) size = 1;
         if (size > 200) size = 200;            // 防一次拉太多
         return Result.ok(waf.logs(page, size, keyword));
     }
@@ -42,6 +45,7 @@ public class WafController {
     @RequirePerms("waf:log:list")
     @GetMapping("/events")
     public Result<List<Object>> events(@RequestParam(defaultValue = "50") int limit) {
+        if (limit < 1) limit = 1;
         if (limit > 500) limit = 500;
         return Result.ok(waf.events(limit));
     }

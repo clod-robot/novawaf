@@ -10,8 +10,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <future>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace novawaf {
@@ -21,30 +26,31 @@ public:
     using Task = std::function<void()>;
 
     explicit ThreadPool(size_t numThreads = 0, size_t queueSize = 1 << 16)
-        : queue_(queueSize), running_(false) {
+        : queue_(queueSize), running_(false), started_(false) {
         if (numThreads == 0)
             numThreads = std::thread::hardware_concurrency();
+        if (numThreads == 0) numThreads = 1;
         threads_.reserve(numThreads);
     }
 
     ~ThreadPool() { stop(); }
 
+    // 幂等启动：第一个调用者创建 worker，其余调用者直接返回（避免重复 start 建出双倍线程）
     void start() {
-        running_ = true;
+        bool expected = false;
+        if (!started_.compare_exchange_strong(expected, true)) return;
+        running_.store(true, std::memory_order_release);
         for (size_t i = 0; i < threads_.capacity(); ++i)
             threads_.emplace_back([this] { runInThread(); });
     }
 
     void stop() {
-        if (!running_) return;
-        {
-            std::lock_guard<std::mutex> lk(mtx_);
-            running_ = false;
-        }
+        if (!running_.exchange(false)) return;
         cv_.notify_all();  // 唤醒所有空闲 worker 退出
         for (auto& t : threads_)
             if (t.joinable()) t.join();
         threads_.clear();
+        started_.store(false, std::memory_order_release);
     }
 
     // 提交任务，队列满时返回 false（调用方决定丢弃或阻塞）
@@ -65,7 +71,22 @@ public:
         return true;
     }
 
+    // 提交带返回值的任务（fan-out / fan-in 场景）：任务被拒绝（未启动/队列满）时返回
+    // nullopt，由调用方决定降级（例如回退同步执行或丢弃），不阻塞提交线程。
+    template <typename F>
+    auto submitFuture(F&& f) -> std::optional<std::future<std::invoke_result_t<F>>> {
+        using R = std::invoke_result_t<F>;
+        // packaged_task 只能移动，用 shared_ptr 包一层转成可拷贝的 Task
+        auto task = std::make_shared<std::packaged_task<R()>>(std::forward<F>(f));
+        std::future<R> fut = task->get_future();
+        if (!submit([task] { (*task)(); })) return std::nullopt;
+        return fut;
+    }
+
     size_t size() const { return threads_.capacity(); }
+    size_t queueCapacity() const { return queue_.capacity(); }
+    // 已入队但尚未被 worker 取走的任务数（含正在执行的任务，取出时递减）；用于背压观测
+    long long pending() const { return pending_.load(std::memory_order_acquire); }
 
 private:
     // 空闲退避参数（进程内只读，环境变量可调；默认值按 1C2G 场景取低功耗档）：
@@ -122,6 +143,7 @@ private:
     MpmcQueue<Task> queue_;
     std::vector<std::thread> threads_;
     std::atomic<bool> running_;
+    std::atomic<bool> started_;
     std::atomic<long long> pending_{0};
     std::mutex mtx_;
     std::condition_variable cv_;

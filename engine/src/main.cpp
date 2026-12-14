@@ -8,6 +8,7 @@
 #include "novawaf/core/mpmc_queue.h"
 #include "novawaf/core/redis_client.h"
 #include "novawaf/core/thread_pool.h"
+#include "novawaf/core/periodic_scheduler.h"
 #include "novawaf/core/event_bus.h"
 #include "novawaf/core/siem_exporter.h"
 #include "novawaf/net/upstream_forwarder.h"
@@ -18,9 +19,10 @@
 #include "novawaf/detect/cve_patch.h"
 #include "novawaf/detect/regex_patch.h"
 #include "novawaf/detect/ips_engine.h"
+#include "novawaf/ml/char3gram_lgbm.h"
 
 // 引擎版本号：与仓库根 VERSION 文件一致，发版时同步更新
-#define NOVAWAF_VERSION "1.2.0-rc.26"
+#define NOVAWAF_VERSION "1.2.0-rc.28"
 #include "novawaf/detect/threat_intel.h"
 #include "novawaf/detect/ransomware_detector.h"
 #include "novawaf/av/clamav_client.h"
@@ -171,6 +173,62 @@ static void emitEvt(const std::string& ip, const std::string& cat,
     e.ip = ip; e.category = cat; e.action = action; e.ruleId = ruleId; e.matched = matched;
     e.uri = uri; e.host = host; e.traceId = traceId;
     EventBus<AttackEvent>::instance().publish(e);
+}
+
+// ---- ML 辅助打分（detection-only，数据面）----
+// 定位：规则引擎给出结论后附加一路"轻量 ML 打分"，只上报 observe 事件；
+// 不参与 BLOCK/CHALLENGE、不改写 dr、不影响转发（两层分离里的数据面辅助信号）。
+// 开关：NOVA_ML_MODEL=模型路径（不设置即完全不加载，零开销）；
+//       NOVA_ML_THRESHOLD=告警阈值（默认 0.99）；NOVA_ML_SAMPLE=采样百分比（默认 100）。
+//       NOVA_ML_THREADS=后台打分线程数（默认 1，范围 1..8）。
+// 并发模型（本次改造）：reactor 线程只做采样判定与必要字段截断拷贝，n-gram 哈希 + 树遍历
+// 交给专用有界线程池异步完成（生产者-消费者，队列满直接丢弃）。ML 只写 observe 事件，
+// 丢弃不影响检测结论，因此绝不能反过来阻塞数据面。
+static std::atomic<std::shared_ptr<const ml::Char3gramLgbm>> g_mlModel{std::shared_ptr<const ml::Char3gramLgbm>{}};
+static std::shared_ptr<ThreadPool> g_mlPool;   // 启动期创建后只读；未配置模型时为空
+static std::atomic<uint64_t> g_mlDropped{0};   // 队列满/池未就绪导致的异步打分丢弃计数
+static float g_mlThreshold = 0.0f;
+static int g_mlSamplePct = 100;
+static std::atomic<uint32_t> g_mlTicks{0};
+
+static void mlObserve(const HttpRequest& req, const std::string& host, int idx) {
+    auto model = g_mlModel.load(std::memory_order_acquire);
+    if (!model || g_mlThreshold <= 0.0f) return;
+    if (g_mlSamplePct < 100 &&
+        (g_mlTicks.fetch_add(1, std::memory_order_relaxed) % 100u) >=
+            static_cast<uint32_t>(g_mlSamplePct))
+        return;
+    auto pool = g_mlPool;
+    if (!pool) return;
+    // 文本口径与训练侧一致：METHOD URL PAYLOAD（URL = path + "?" + query，payload = body）
+    std::string text;
+    text.reserve(req.method.size() + req.path.size() + req.query.size() + 1024 + 4);
+    text += req.method;
+    text += ' ';
+    text += req.path;
+    if (!req.query.empty()) {
+        text += '?';
+        text += req.query;
+    }
+    if (!req.body.empty()) {
+        text += ' ';
+        text.append(req.body, 0, req.body.size() > 1024 ? 1024 : req.body.size());  // 限长控延迟
+    }
+    // 异步打分：投递失败（队列满/池已停）直接丢弃并计数，reactor 不等待
+    const std::string ip = req.clientIp;
+    const std::string path = req.path;
+    if (!pool->submit([model, text = std::move(text), ip, path, host, idx]() {
+            const float score = model->score(text);
+            if (score < g_mlThreshold) return;
+            char detail[64];
+            std::snprintf(detail, sizeof(detail), "score=%.4f", score);
+            emitEvt(ip, "ML", "observe", "ML-001", detail, path, host);
+            if (g_debugLog)
+                std::printf("[ml-worker] ML observe %.4f %s (reactor %d)\n",
+                            score, path.c_str(), idx);
+        })) {
+        g_mlDropped.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 // 为引擎直接构造的非拦截响应（502/429/维护页/跳转）注入统一 Server 头，
@@ -1698,6 +1756,8 @@ static void reactorLoop(int listenFd, int tlsPort, int h3Port, SSL_CTX* tlsCtx, 
                                 if (dr.action == Action::LOG)
                                     emitEvt(req.clientIp, dr.category, "observe", dr.ruleId,
                                             dr.description, req.path, hdrCi(req, "Host"));
+                                // ML 辅助打分（detection-only）：只上报 observe，不改变 dr
+                                mlObserve(req, hdrCi(req, "Host"), idx);
                                 // 认证爆破防护（检测流水线之后、转发上游之前）：
                                 // 登录等认证接口的尝试计数与源 IP 锁定。响应侧无法区分
                                 // 成败（业务失败也回 200），故按尝试次数独立限流。
@@ -2134,6 +2194,46 @@ int main(int argc, char** argv) {
                 accel::enabled() ? 1 : 0);
 
     DetectionPipeline pipeline;
+
+    // ---- ML 辅助打分（detection-only）：模型可选，加载失败只降级不阻塞启动 ----
+    if (const char* mlPath = getenv("NOVA_ML_MODEL")) {
+        auto mlModel = std::make_shared<ml::Char3gramLgbm>();
+        if (mlModel->load(mlPath)) {
+            // 环境变量必须显式校验并夹紧：非法值曾会让 atof/atoi 退化为 0 或负数，
+            // 导致"静默关闭 ML"或百分比比较被无符号转换放大为全量采样。
+            g_mlThreshold = 0.99f;
+            if (const char* thrEnv = getenv("NOVA_ML_THRESHOLD")) {
+                char* end = nullptr;
+                const float v = std::strtof(thrEnv, &end);
+                if (end != thrEnv && *end == '\0' && std::isfinite(v) &&
+                    v >= 0.0f && v <= 1.0f)
+                    g_mlThreshold = v;
+            }
+            g_mlSamplePct = 100;
+            if (const char* sp = getenv("NOVA_ML_SAMPLE")) {
+                char* end = nullptr;
+                const long v = std::strtol(sp, &end, 10);
+                if (end != sp && *end == '\0' && v >= 0 && v <= 100)
+                    g_mlSamplePct = static_cast<int>(v);
+            }
+            // 异步打分线程池（生产者-消费者）：有界队列，满了直接丢弃，绝不反压 reactor
+            int mlThreads = getenv("NOVA_ML_THREADS") ? std::atoi(getenv("NOVA_ML_THREADS")) : 1;
+            if (mlThreads < 1) mlThreads = 1;
+            if (mlThreads > 8) mlThreads = 8;
+            auto mlPool = std::make_shared<ThreadPool>((size_t)mlThreads, 4096);
+            mlPool->start();
+            g_mlPool = std::move(mlPool);
+            // 原子发布模型快照：reactor 线程已在运行，必须用 release/acquire 保证已加载的模型对它们可见
+            g_mlModel.store(mlModel, std::memory_order_release);
+            std::printf("  ML: model=%s features=%u gram=%u..%u trees=%zu threshold=%.3f "
+                        "sample=%d%% (observe-only, async workers=%d queue=4096)\n",
+                        mlPath, mlModel->featureCount(), mlModel->ngramMin(),
+                        mlModel->ngramMax(), mlModel->treeCount(), g_mlThreshold,
+                        g_mlSamplePct, mlThreads);
+        } else {
+            std::printf("  ML: 模型加载失败 %s，已禁用（规则引擎不受影响）\n", mlPath);
+        }
+    }
     int rlBurst = getenv("NOVA_RL_BURST") ? atoi(getenv("NOVA_RL_BURST")) : 100;   // 每 IP 突发
     int rlRate  = getenv("NOVA_RL_RATE")  ? atoi(getenv("NOVA_RL_RATE"))  : 1000;  // 每秒补充
     RateLimiter limiter(rlBurst, rlRate);
@@ -2162,14 +2262,14 @@ int main(int argc, char** argv) {
     pipeline.addDetector(std::make_unique<YaraDetector>());
     pipeline.addDetector(std::make_unique<ClamavDetector>());
     pipeline.addDetector(std::make_unique<ExternalIntelDetector>());
-    // 后台定时刷新线程（每 60s 从 Redis/文件重读；cksum 未变则跳过重解析）
-    std::thread([threatIntel, iocPath, loadIoc]() {
-        while (g_running) {
-            std::this_thread::sleep_for(std::chrono::seconds(60));
-            if (!g_running) break;
-            loadIoc(false);  // copy-on-write 原子替换，不阻塞检测
-        }
-    }).detach();
+    // 后台定时刷新交给统一调度器（单调度线程，替代原先"每个关注点一条 sleep 裸线程"）：
+    // 每 60s 从 Redis/文件重读；cksum 未变则跳过重解析，copy-on-write 原子替换不阻塞检测。
+    PeriodicScheduler::global().schedule(
+        "ioc-refresh", std::chrono::seconds(60),
+        [threatIntel, iocPath, loadIoc]() {
+            if (g_running) loadIoc(false);
+        },
+        std::chrono::seconds(60));
 
     // ---- 控制台自定义规则：从 Redis 键 novawaf:rules 热加载（JSON），闭环管理控制台 -> 引擎 ----
     auto customRules = std::make_shared<CustomRuleDetector>();

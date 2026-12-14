@@ -46,3 +46,7 @@ if(NOVA_FORCE_SCALAR)
     target_compile_definitions(test_core PRIVATE NOVA_FORCE_SCALAR=1)
 endif()
 add_test(NAME test_core COMMAND test_core)
+
+# ---- char3gram + LightGBM 数据面打分器：一致性校验 + 延迟微基准 ----
+# 依赖离线训练产物 models/char3gram_lgbm/{model.nwm,parity.tsv}，不参与线上构建。
+add_executable(bench_char3gram tests/bench_char3gram.cpp)

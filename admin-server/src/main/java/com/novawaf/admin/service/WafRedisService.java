@@ -2,18 +2,27 @@ package com.novawaf.admin.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.novawaf.admin.common.BusinessException;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 
 /** 读取引擎写入 Redis 的 WAF 数据(与 C++ 控制台同一套 Key) */
 @Service
-@RequiredArgsConstructor
 public class WafRedisService {
     private final StringRedisTemplate redis;
     private final ObjectMapper om = new ObjectMapper();
+    /** 业务线程池(ThreadPoolConfig#bizExecutor)：用于控制台聚合查询的并行 fan-out */
+    private final Executor bizExecutor;
+
+    public WafRedisService(StringRedisTemplate redis,
+                           @Qualifier("bizExecutor") Executor bizExecutor) {
+        this.redis = redis;
+        this.bizExecutor = bizExecutor;
+    }
 
     /** 解析 JSON 字符串为对象(失败返回原始结构) */
     @SuppressWarnings("unchecked")
@@ -41,11 +50,15 @@ public class WafRedisService {
             filtered.addAll(all);
         }
         long total = filtered.size();
-        int from = Math.min((page - 1) * size, filtered.size());
-        int to = Math.min(from + size, filtered.size());
+        // page=0/负数或 size<=0 会让 subList 抛出 IllegalArgumentException 并返回 500；
+        // 同时用 long 计算偏移量，避免大 page 造成 int 溢出后从负数下标切片。
+        int safePage = Math.max(1, page);
+        int safeSize = Math.min(Math.max(1, size), 200);
+        long from = Math.min((long) (safePage - 1) * safeSize, total);
+        long to = Math.min(from + safeSize, total);
         Map<String, Object> m = new HashMap<>();
         m.put("total", total);
-        m.put("rows", filtered.subList(from, to));
+        m.put("rows", filtered.subList((int) from, (int) to));
         return m;
     }
 
@@ -59,7 +72,6 @@ public class WafRedisService {
     private static final String DEFAULT_RULES = "["
             + "{\"id\":1,\"name\":\"SQL注入-联合查询\",\"pattern\":\"union select\",\"category\":\"SQLi\",\"action\":\"block\",\"enabled\":true,\"group\":\"通用攻击特征\",\"severity\":\"critical\",\"desc\":\"UNION SELECT 联合查询注入特征\"},"
             + "{\"id\":2,\"name\":\"SQL注入-恒真绕过\",\"pattern\":\"' or '1'='1\",\"category\":\"SQLi\",\"action\":\"block\",\"enabled\":true,\"group\":\"通用攻击特征\",\"severity\":\"critical\",\"desc\":\"永真条件认证绕过\"},"
-            + "{\"id\":3,\"name\":\"XSS-脚本标签\",\"pattern\":\"<script\",\"category\":\"XSS\",\"action\":\"block\",\"enabled\":true,\"group\":\"通用攻击特征\",\"severity\":\"high\",\"desc\":\"script 标签注入\"},"
             + "{\"id\":4,\"name\":\"XSS-事件处理器\",\"pattern\":\"onerror=\",\"category\":\"XSS\",\"action\":\"block\",\"enabled\":true,\"group\":\"通用攻击特征\",\"severity\":\"high\",\"desc\":\"HTML 事件属性注入\"},"
             + "{\"id\":5,\"name\":\"命令执行-敏感文件\",\"pattern\":\"/etc/passwd\",\"category\":\"RCE\",\"action\":\"block\",\"enabled\":true,\"group\":\"通用攻击特征\",\"severity\":\"critical\",\"desc\":\"读取 /etc/passwd 敏感文件\"},"
             + "{\"id\":6,\"name\":\"路径穿越\",\"pattern\":\"../\",\"category\":\"Traversal\",\"action\":\"block\",\"enabled\":true,\"group\":\"通用攻击特征\",\"severity\":\"high\",\"desc\":\"目录穿越 ../ 特征\"},"
@@ -136,52 +148,69 @@ public class WafRedisService {
     /** 防护应用列表(novawaf:apps)，叠加每应用今日统计与引擎能力标签 */
     @SuppressWarnings("unchecked")
     public List<Map<String, Object>> apps() {
-        List<Map<String, Object>> out = new ArrayList<>();
         Object obj = getJson("novawaf:apps");
-        if (!(obj instanceof List)) return out;
+        if (!(obj instanceof List)) return new ArrayList<>();
         long todayStartMin = ((long) (System.currentTimeMillis() / 1000) / 86400) * 86400 / 60; // 今日 0 点的分钟桶
         // 引擎已具备的防护能力（全局生效），按真实能力标注
         List<String> features = List.of("攻击防护", "CC防护", "BOT防护", "身份认证");
+        // fan-out：每个应用的两次 Redis 读取(历史分钟桶 + 实时 stat)互不依赖，提交 bizExecutor 并行执行；
+        // fan-in：按原配置顺序收集 Future，保证返回顺序稳定。
+        List<CompletableFuture<Map<String, Object>>> futures = new ArrayList<>();
         for (Object o : (List<Object>) obj) {
             if (!(o instanceof Map)) continue;
-            Map<String, Object> a = (Map<String, Object>) o;
-            Object idO = a.get("id");
-            String id = idO == null ? "" : String.valueOf(idO);
-            long todayReq = 0, todayBlk = 0, qps = 0;
-            // 今日请求/拦截：累加 novawaf:traffic:{id} 今日各分钟桶
+            final Map<String, Object> a = (Map<String, Object>) o;
+            futures.add(CompletableFuture
+                    .supplyAsync(() -> buildAppRow(a, todayStartMin, features), bizExecutor)
+                    .exceptionally(ex -> null));   // 单个应用失败不拖垮整表
+        }
+        List<Map<String, Object>> out = new ArrayList<>(futures.size());
+        for (CompletableFuture<Map<String, Object>> f : futures) {
             try {
-                List<String> buckets = redis.opsForList().range("novawaf:traffic:" + id, 0, -1);
-                if (buckets != null) for (String s : buckets) {
-                    Object bo = parse(s);
-                    if (!(bo instanceof Map)) continue;
-                    Map<String, Object> b = (Map<String, Object>) bo;
-                    if (toLong(b.get("t")) < todayStartMin) continue;
-                    todayReq += toLong(b.get("req"));
-                    todayBlk += toLong(b.get("blk"));
-                }
+                Map<String, Object> row = f.join();
+                if (row != null) out.add(row);
             } catch (Exception ignore) {}
-            // 实时 QPS：取 novawaf:traffic:stat:{id}
-            try {
-                Object so = getJson("novawaf:traffic:stat:" + id);
-                if (so instanceof Map) qps = toLong(((Map<String, Object>) so).get("qps"));
-            } catch (Exception ignore) {}
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("id", id);
-            m.put("name", a.get("name"));
-            m.put("host", a.get("host"));
-            m.put("upstreamHost", a.get("upstreamHost"));
-            m.put("upstreamPort", a.get("upstreamPort"));
-            m.put("statsEnabled", Boolean.TRUE.equals(a.get("statsEnabled")));
-            m.put("loginUrl", a.get("loginUrl") == null ? "" : a.get("loginUrl"));
-            String mv = str(a.get("mode"));
-            m.put("mode", "observe".equals(mv) ? "观察" : "maintenance".equals(mv) ? "维护" : "防护");
-            m.put("todayReq", todayReq);
-            m.put("todayBlock", todayBlk);
-            m.put("qps", qps);
-            m.put("features", features);
-            out.add(m);
         }
         return out;
+    }
+
+    /** 单应用聚合行构建(在工作线程执行)：Redis 读取失败只影响该行统计，不影响整表返回 */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> buildAppRow(Map<String, Object> a, long todayStartMin, List<String> features) {
+        Object idO = a.get("id");
+        String id = idO == null ? "" : String.valueOf(idO);
+        long todayReq = 0, todayBlk = 0, qps = 0;
+        // 今日请求/拦截：累加 novawaf:traffic:{id} 今日各分钟桶
+        try {
+            List<String> buckets = redis.opsForList().range("novawaf:traffic:" + id, 0, -1);
+            if (buckets != null) for (String s : buckets) {
+                Object bo = parse(s);
+                if (!(bo instanceof Map)) continue;
+                Map<String, Object> b = (Map<String, Object>) bo;
+                if (toLong(b.get("t")) < todayStartMin) continue;
+                todayReq += toLong(b.get("req"));
+                todayBlk += toLong(b.get("blk"));
+            }
+        } catch (Exception ignore) {}
+        // 实时 QPS：取 novawaf:traffic:stat:{id}
+        try {
+            Object so = getJson("novawaf:traffic:stat:" + id);
+            if (so instanceof Map) qps = toLong(((Map<String, Object>) so).get("qps"));
+        } catch (Exception ignore) {}
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", id);
+        m.put("name", a.get("name"));
+        m.put("host", a.get("host"));
+        m.put("upstreamHost", a.get("upstreamHost"));
+        m.put("upstreamPort", a.get("upstreamPort"));
+        m.put("statsEnabled", Boolean.TRUE.equals(a.get("statsEnabled")));
+        m.put("loginUrl", a.get("loginUrl") == null ? "" : a.get("loginUrl"));
+        String mv = str(a.get("mode"));
+        m.put("mode", "observe".equals(mv) ? "观察" : "maintenance".equals(mv) ? "维护" : "防护");
+        m.put("todayReq", todayReq);
+        m.put("todayBlock", todayBlk);
+        m.put("qps", qps);
+        m.put("features", features);
+        return m;
     }
 
     /** 新增防护应用：校验后写回 novawaf:apps 并递增版本号触发引擎热加载 */

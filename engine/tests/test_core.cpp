@@ -25,6 +25,7 @@
 #include "novawaf/ai/ai_detector.h"
 #include "novawaf/ai/ai_cache.h"
 #include "novawaf/core/thread_pool.h"
+#include "novawaf/core/periodic_scheduler.h"
 #include "novawaf/accel/teddy.h"
 #include "novawaf/accel/accel_runtime.h"
 
@@ -486,6 +487,76 @@ static void test_mpmc_queue() {
     CHECK(q.dequeue(v) && v == 1, "dequeue 1");
     CHECK(q.dequeue(v) && v == 2, "dequeue 2");
     CHECK(!q.dequeue(v), "empty now");
+}
+
+static void test_thread_pool_future() {
+    TEST("ThreadPool submitFuture / fan-out / backpressure");
+    novawaf::ThreadPool pool(2, 64);
+    pool.start();
+    pool.start();  // 幂等：重复启动不应建出双倍 worker
+    CHECK(pool.size() == 2, "worker count stays 2 after double start");
+    auto one = pool.submitFuture([] { return 40 + 2; });
+    CHECK(one.has_value(), "future task accepted");
+    if (one) CHECK(one->get() == 42, "future result == 42");
+    // fan-out / fan-in：并行求平方和，再汇总
+    std::vector<std::future<int>> futs;
+    for (int i = 0; i < 16; ++i) {
+        auto f = pool.submitFuture([i] { return i * i; });
+        CHECK(f.has_value(), "fan-out task accepted");
+        if (f) futs.push_back(std::move(*f));
+    }
+    int sum = 0;
+    for (auto& f : futs) sum += f.get();
+    CHECK(sum == 1240, "fan-in sum of squares 0..15 == 1240");
+    pool.stop();
+    CHECK(!pool.submitFuture([] { return 1; }).has_value(), "submit after stop rejected");
+
+    // 有界队列满：提交必须立即返回 nullopt，绝不阻塞调用线程
+    novawaf::ThreadPool tiny(1, 2);   // 容量取 2：MpmcQueue 的环形槽在容量 1 时 seq 无法区分满/空
+    tiny.start();
+    std::atomic<bool> started{false}, hold{true};
+    auto blocker = tiny.submitFuture([&] {
+        started.store(true);
+        while (hold.load()) std::this_thread::yield();
+        return 7;
+    });
+    CHECK(blocker.has_value(), "blocker accepted");
+    while (!started.load()) std::this_thread::yield();
+    auto queued1 = tiny.submitFuture([] { return 8; });
+    auto queued2 = tiny.submitFuture([] { return 9; });
+    CHECK(queued1.has_value() && queued2.has_value(), "two tasks fill bounded queue");
+    auto rejected = tiny.submitFuture([] { return 10; });
+    CHECK(!rejected.has_value(), "queue full -> rejected without blocking");
+    hold.store(false);
+    if (blocker) CHECK(blocker->get() == 7, "blocker result");
+    if (queued1) CHECK(queued1->get() == 8, "queued1 result");
+    if (queued2) CHECK(queued2->get() == 9, "queued2 result");
+    tiny.stop();
+}
+
+static void test_periodic_scheduler() {
+    TEST("PeriodicScheduler");
+    novawaf::PeriodicScheduler sched(1);   // 1 个 worker：走「定时线程派发 + 工作池执行」路径
+    std::atomic<int> ticks{0}, ok{0};
+    sched.schedule("tick", std::chrono::milliseconds(20),
+                   [&] { ticks.fetch_add(1); },
+                   std::chrono::milliseconds(5));
+    for (int i = 0; i < 200 && ticks.load() < 3; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(ticks.load() >= 3, "periodic job fired >= 3 times");
+    CHECK(sched.jobCount() == 1, "one job registered");
+    // 抛异常的任务不能拖垮调度线程：后续任务继续执行
+    sched.schedule("thrower", std::chrono::milliseconds(10),
+                   [] { throw std::runtime_error("boom"); });
+    sched.schedule("after-throw", std::chrono::milliseconds(10),
+                   [&] { ok.fetch_add(1); });
+    for (int i = 0; i < 200 && ok.load() < 1; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(ok.load() >= 1, "scheduler survives throwing job");
+    sched.stop();
+    const int snapshot = ticks.load();
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    CHECK(ticks.load() == snapshot, "no fire after stop");
 }
 
 static void test_buffer() {
@@ -1449,6 +1520,111 @@ static void test_auth_session() {
     ::unsetenv("NOVA_AUTH_HEADER");
 }
 
+// SQLI-003（order by 数字列探测）与 TRAV-002（/proc 敏感路径 LFI）回归门禁。
+// 覆盖：原漏报、同族应拦变体、编码/注释/空白变形；以及必须守住的正常边界
+// （order by <列名> 放行、/proc/self/environ.bak 与 /tmp/proc/... 放行）。
+static void test_orderby_proc_rules() {
+    TEST("OrderByProbe-SQLI-003");
+    novawaf::SqlInjectionDetector sqli;
+    struct Case { const char* query; bool block; const char* rule; const char* label; };
+    Case cases[] = {
+        {"q=1' order by 10--", true, "SQLI-003", "original order by 10--"},
+        {"q=1 order by 10--", true, "SQLI-003", "order by 10-- no quote"},
+        {"q=1 order by 10", true, "SQLI-003", "order by 10 end"},
+        {"q=order by 1,2,3", true, "SQLI-003", "order by multi cols"},
+        {"q=1 order by 10 asc", true, "SQLI-003", "order by 10 asc"},
+        {"q=1 order by 10 desc", true, "SQLI-003", "order by 10 desc"},
+        {"q=1 order by 10)", true, "SQLI-003", "order by 10 paren close"},
+        {"q=1 order by 10;", true, "SQLI-003", "order by 10 semicolon"},
+        {"q=1 order by 10#", true, "SQLI-003", "order by 10 hash"},
+        {"q=1 order by 10/*x*/", true, "SQLI-003", "order by 10 block comment"},
+        {"q=1 order by 10,20,30--", true, "SQLI-003", "order by multi cols comment"},
+        {"q=1 order by 10'", true, "SQLI-003", "order by 10 quote"},
+        {"q=1/**/order/**/by/**/10--", true, "SQLI-003", "order by comment delimiter"},
+        {"q=1%09order%0aby%0d%0a10--", true, "SQLI-003", "order by control whitespace"},
+        {"q=1%20order%20by%2010--", true, "SQLI-003", "order by url encoded"},
+        {"q=1 ORder By 10--", true, "SQLI-003", "order by mixed case"},
+        {"q=(select 1 order by 5)", true, "SQLI-003", "order by in subquery"},
+        {"q=order by created_at", false, nullptr, "order by column name"},
+        {"q=order by id", false, nullptr, "order by id"},
+        {"q=order by name", false, nullptr, "order by name column"},
+        {"q=order by 10 items", false, nullptr, "order by prose tail"},
+        {"q=order by 10/2", false, nullptr, "order by arithmetic div"},
+        {"q=order by 10-5", false, nullptr, "order by arithmetic sub"},
+        {"q=order by 10.5", false, nullptr, "order by decimal"},
+        {"q=order by 10 descending", false, nullptr, "order by descending prose"},
+        {"q=reorder by 10", false, nullptr, "reorder substring"},
+        {"q=order by 10b", false, nullptr, "order by 10b not clean number"},
+        {"q=order by date desc", false, nullptr, "order by column desc"},
+    };
+    for (auto& c : cases) {
+        novawaf::HttpRequest r;
+        r.query = c.query;
+        auto res = sqli.detect(r);
+        CHECK(res.isBlocked() == c.block, c.label);
+        if (c.block) CHECK(std::string(res.ruleId) == c.rule, c.label);
+    }
+
+    TEST("ProcPath-TRAV-002");
+    novawaf::PathTraversalDetector trav;
+    struct PCase { const char* value; bool block; const char* label; };
+    PCase proc[] = {
+        {"/proc/self/environ", true, "original proc self environ"},
+        {"/proc/self/cmdline", true, "proc self cmdline"},
+        {"/proc/self/maps", true, "proc self maps"},
+        {"/proc/self/mem", true, "proc self mem"},
+        {"/proc/self/mounts", true, "proc self mounts"},
+        {"/proc/self/mountinfo", true, "proc self mountinfo"},
+        {"/proc/self/auxv", true, "proc self auxv"},
+        {"/proc/thread-self/environ", true, "proc thread-self environ"},
+        {"/proc/1234/environ", true, "proc numeric pid environ"},
+        {"/proc/self/fd/0", true, "proc self fd"},
+        {"/proc/self/root/var/secret", true, "proc self root"},
+        {"/proc/self/cwd/config.py", true, "proc self cwd"},
+        {"../../../../proc/self/environ", true, "traversal to proc environ"},
+        {"/./proc/self/environ", true, "dot segment proc environ"},
+        {"/proc//self///environ", true, "collapsed duplicate slashes"},
+        {"/proc/self/environ?x=1", true, "proc environ with query"},
+        {"/PROC/SELF/ENVIRON", true, "proc environ uppercase"},
+        {"/proc/self/environ.bak", false, "proc environ with extension"},
+        {"/tmp/proc/self/environ", false, "proc not at root"},
+        {"/proc/self/status", false, "proc status not protected"},
+        {"/proc/self/comm", false, "proc comm not protected"},
+        {"/api/proc/self/environ", false, "proc under api prefix"},
+        {"/proc", false, "proc only too short"},
+        {"/var/log/messages", false, "normal log path"},
+        {"hello world", false, "plain text"},
+    };
+    for (auto& c : proc) {
+        // 镜像生产 / detect_cli：参数值作为 queryParams 独立载荷参与检测
+        novawaf::HttpRequest r;
+        r.queryParams.emplace_back("q", c.value);
+        auto res = trav.detect(r);
+        CHECK(res.isBlocked() == c.block, c.label);
+    }
+    // 规则号区分：canonical proc 路径与 root/fd/cwd 目录走 TRAV-002；
+    // 含 ../ 或 /etc/ 的载荷由 TRAV-001 词典优先拦截（仍是正确的安全结果）。
+    {
+        novawaf::HttpRequest a; a.queryParams.emplace_back("q", "/proc/self/environ");
+        CHECK(std::string(trav.detect(a).ruleId) == "TRAV-002", "canonical proc rule TRAV-002");
+    }
+    {
+        novawaf::HttpRequest b; b.queryParams.emplace_back("q", "/proc/self/root/var/secret");
+        CHECK(std::string(trav.detect(b).ruleId) == "TRAV-002", "proc root dir rule TRAV-002");
+    }
+    {
+        novawaf::HttpRequest c; c.queryParams.emplace_back("q", "../../../../proc/self/environ");
+        CHECK(std::string(trav.detect(c).ruleId) == "TRAV-001", "traversal masked by TRAV-001 first");
+    }
+    // 原始 query 串 key=value / a=b&c=d 形态也应命中（片段扫描兜底）
+    novawaf::HttpRequest raw;
+    raw.query = "q=/proc/self/environ";
+    CHECK(trav.detect(raw).isBlocked(), "raw query key=value proc environ");
+    novawaf::HttpRequest raw2;
+    raw2.query = "next=/proc/self/cmdline&foo=bar";
+    CHECK(trav.detect(raw2).isBlocked(), "raw query multi param proc cmdline");
+}
+
 int main() {
     std::printf("NovaWAF Core Unit Tests\n");
     std::printf("=======================\n\n");
@@ -1460,11 +1636,14 @@ int main() {
     test_pipeline();
     test_release_regression_gate();
     test_evasion_gate();
+    test_orderby_proc_rules();
     test_auth_session();
     test_rate_limiter();
     test_adaptive_freeze();
     test_http_parser();
     test_mpmc_queue();
+    test_thread_pool_future();
+    test_periodic_scheduler();
     test_buffer();
     test_ddos_guard();
     test_llm_client();
