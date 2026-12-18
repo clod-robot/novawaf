@@ -29,6 +29,7 @@
 | 洪水 | DDoS/速率/并发限流、连接级防护、自动封禁联动 |
 | 内容/文件 | YARA 规则扫描、OLE/Office 宏检测、勒索软件熵检测、ClamAV 流式杀毒 |
 | 情报 | 威胁情报 IOC 匹配、外部情报富集 |
+| LLM/AI | 规则结果二阶语义复核、可疑请求增强检测、Agentic Plan→取证→Reflect 研判；本地 vLLM/llama.cpp/TGI 或 OpenAI 兼容 API，异步缓存、调用预算与熔断降级 |
 | 硬件加速 | AVX2/AVX-512 Teddy 预筛、OpenCL/CUDA/HIP/昇腾CANN 批量匹配、运行时探测+热开关+熔断降级、管理台设备识别 |
 
 ### 代理与可用性
@@ -36,6 +37,13 @@
 - **SSE / WebSocket(WSS) 流式双向中继**：长连接协议经 WAF 透传且受请求层防护
 - **chunked 响应正确解码**：避免无 Content-Length 响应阻塞到超时
 - 引擎故障 fail-open（不影响业务可用性）
+
+### LLM / AI 深度审核（可选，默认关闭）
+- **OpenAI 兼容接口**：`LlmClient` 可连接本地 vLLM、llama.cpp、TGI 或外部 Chat Completions API；模型服务不直接暴露在业务转发热路径。
+- **二阶语义复核**：规则拦截后可由 AI 复核是否误报；规则放行但请求可疑时，可在增强模式追加 AI 检测，捕捉规则未覆盖的攻击变种。
+- **Agentic 研判**：按 `Plan → ToolCall → Reflect` 先做确定性取证（多编码层数、结构偏离、香农熵、路径新颖度、令牌异常、Schema 一致性），证据达到阈值才调用 LLM，输出结构化 JSON 结论并保留审计轨迹。
+- **非阻塞与稳定性**：AI 使用独立线程池、结果缓存、每分钟调用预算、连续失败熔断；缓存未命中时按规则结果立即响应，后台异步填充缓存，模型超时或不可用时维持规则判定。
+- **数据边界**：可指向本机/内网模型端点；接入外部 API 前需确认请求字段脱敏与服务方数据策略。通过 `NOVAAI_ENABLE=1` 显式开启。
 
 ### 管理与运营
 - 规则 CRUD + Redis 热加载（`novawaf:rules`），无需重启
@@ -53,6 +61,7 @@
 - **并发与后台任务**：新增 `PeriodicScheduler` 定时调度器（有界工作池、防重入、优雅停止）；线程池支持 Future、队列上限与背压；IOC、YARA 等周期任务统一调度，不在请求热路径执行目录扫描和规则编译。
 - **YARA 无锁热更新**：目录遍历由 `popen("ls ...")` 改为 `opendir/readdir`，消除 shell 注入面；采用不可变规则快照 + 原子指针替换（CoW Snapshot），请求检测只读取快照，后台定期编译刷新。
 - **ML 异步推理**：Char3gram + LGBM 模型支持加载校验、规模/树结构检查与参数夹紧；模型指针原子化，打分进入独立有界线程池，队列满时丢弃并计数，避免拖慢业务转发。
+- **LLM/AI 深度审核**：补齐 OpenAI 兼容客户端、规则二阶语义复核、可疑请求增强检测及 Agentic 取证研判说明；支持本地 vLLM/llama.cpp/TGI，异步缓存、调用预算与熔断保证模型故障不影响业务。
 - **管理端并行与输入加固**：应用列表查询使用 `CompletableFuture` 并行 fan-out、保序 fan-in；分页与 limit 参数统一夹紧；静态资源路径拒绝绝对路径和 `..`。
 - **检测规则增强**：XSS 增加标签/事件结构判定（`NOVA_XSS_TAG_STRUCT=0` 可关闭），SQLi 补充 `ORDER BY`、`/proc/self/` 等特征；移除会误伤正常文本的裸 `<script` 自定义规则。
 - **可运营与可回滚**：保留规则/应用热加载、故障 fail-open、滚动部署与备份回滚机制；新增核心单测、训练脚本、模型产物与回归脚本。
@@ -113,7 +122,12 @@ cd deploy && docker compose up -d
 | `NOVA_ML_THREADS` | ML 异步打分线程数（1–8，默认 1） |
 | `NOVA_XSS_TAG_STRUCT` | XSS 标签/事件结构判定开关（默认开启，`0` 关闭） |
 | `NOVA_GEO_BLOCK` / `NOVA_GEO_ALLOW` | 国家黑/白名单，逗号分隔 |
-| `NOVAAI_ENABLE/ENDPOINT/MODEL` | AI 深度审核（可选，异步非阻塞） |
+| `NOVAAI_ENABLE` | LLM/AI 深度审核总开关，`1` 开启；默认关闭 |
+| `NOVAAI_ENDPOINT` | OpenAI 兼容 Chat Completions 地址，可为本地 vLLM/llama.cpp/TGI |
+| `NOVAAI_APIKEY` / `NOVAAI_MODEL` | 模型 API Key 与模型名；本地服务可按需留空 Key |
+| `NOVAAI_TIMEOUT_MS` | 单次 LLM 调用超时（默认 1500ms） |
+| `NOVAAI_CACHE_TTL` / `NOVAAI_CACHE_MAX` | AI 结论缓存 TTL（默认 300s）与容量（默认 10000） |
+| `NOVAAI_THREADS` | AI 异步工作线程数（默认 4） |
 | `NOVA_IO_THREADS` | 上游异步转发线程数 |
 | `NOVA_TRUSTED_PROXIES` | 可信反向代理 IP/CIDR（逗号分隔），仅命中才采信 `X-Forwarded-For/X-Real-IP`；网关与引擎同机时填 `127.0.0.1` |
 
