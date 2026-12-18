@@ -46,6 +46,17 @@
 - RBAC 权限、JWT 鉴权、操作审计日志
 - 防火墙（iptables/nftables）自动封禁联动
 
+## 1.2.0-rc.28 更新亮点（2026-12-15）
+
+本轮在既有反代、SPAN/TAP 与 XDP 能力基础上，完成并发改造、安全加固、检测质量与误报修复；完整说明见 [rc.28 发布说明](docs/2026-12-15-rc28-release-notes.md)。
+
+- **并发与后台任务**：新增 `PeriodicScheduler` 定时调度器（有界工作池、防重入、优雅停止）；线程池支持 Future、队列上限与背压；IOC、YARA 等周期任务统一调度，不在请求热路径执行目录扫描和规则编译。
+- **YARA 无锁热更新**：目录遍历由 `popen("ls ...")` 改为 `opendir/readdir`，消除 shell 注入面；采用不可变规则快照 + 原子指针替换（CoW Snapshot），请求检测只读取快照，后台定期编译刷新。
+- **ML 异步推理**：Char3gram + LGBM 模型支持加载校验、规模/树结构检查与参数夹紧；模型指针原子化，打分进入独立有界线程池，队列满时丢弃并计数，避免拖慢业务转发。
+- **管理端并行与输入加固**：应用列表查询使用 `CompletableFuture` 并行 fan-out、保序 fan-in；分页与 limit 参数统一夹紧；静态资源路径拒绝绝对路径和 `..`。
+- **检测规则增强**：XSS 增加标签/事件结构判定（`NOVA_XSS_TAG_STRUCT=0` 可关闭），SQLi 补充 `ORDER BY`、`/proc/self/` 等特征；移除会误伤正常文本的裸 `<script` 自定义规则。
+- **可运营与可回滚**：保留规则/应用热加载、故障 fail-open、滚动部署与备份回滚机制；新增核心单测、训练脚本、模型产物与回归脚本。
+
 ## 目录结构
 
 ```
@@ -95,6 +106,12 @@ cd deploy && docker compose up -d
 |---|---|
 | `NOVA_REDIS_HOST/PORT/PASS/DB` | Redis 连接（规则/事件/统计） |
 | `NOVA_YARA_RULES` | YARA 规则目录 |
+| `NOVA_YARA_REFRESH_SEC` | YARA 规则后台刷新周期（秒，默认 5） |
+| `NOVA_YARA_DISABLE` | 设置即关闭 YARA 扫描 |
+| `NOVA_ML_MODEL` | Char3gram/LGBM 模型路径；未设置时不加载模型 |
+| `NOVA_ML_THRESHOLD` / `NOVA_ML_SAMPLE` | ML 告警阈值与采样百分比 |
+| `NOVA_ML_THREADS` | ML 异步打分线程数（1–8，默认 1） |
+| `NOVA_XSS_TAG_STRUCT` | XSS 标签/事件结构判定开关（默认开启，`0` 关闭） |
 | `NOVA_GEO_BLOCK` / `NOVA_GEO_ALLOW` | 国家黑/白名单，逗号分隔 |
 | `NOVAAI_ENABLE/ENDPOINT/MODEL` | AI 深度审核（可选，异步非阻塞） |
 | `NOVA_IO_THREADS` | 上游异步转发线程数 |
