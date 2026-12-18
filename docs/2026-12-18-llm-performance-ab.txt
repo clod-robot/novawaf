@@ -1,0 +1,97 @@
+403 867
+PORT=18090 C=1
+Complete requests:      400
+Failed requests:        363
+Requests per second:    8961.98 [#/sec] (mean)
+Time per request:       0.112 [ms] (mean)
+Time per request:       0.112 [ms] (mean, across all concurrent requests)
+Processing:     0    0   0.0      0       0
+Waiting:        0    0   0.0      0       0
+PORT=18090 C=10
+Complete requests:      400
+Failed requests:        0
+Requests per second:    29899.84 [#/sec] (mean)
+Time per request:       0.334 [ms] (mean)
+Time per request:       0.033 [ms] (mean, across all concurrent requests)
+Processing:     0    0   0.2      0       1
+Waiting:        0    0   0.2      0       1
+PORT=18090 C=25
+Complete requests:      400
+Failed requests:        0
+Requests per second:    28388.93 [#/sec] (mean)
+Time per request:       0.881 [ms] (mean)
+Time per request:       0.035 [ms] (mean, across all concurrent requests)
+Processing:     0    1   0.3      1       2
+Waiting:        0    1   0.3      1       2
+PORT=18090 C=50
+Complete requests:      400
+Failed requests:        0
+Requests per second:    25383.93 [#/sec] (mean)
+Time per request:       1.970 [ms] (mean)
+Time per request:       0.039 [ms] (mean, across all concurrent requests)
+Processing:     0    1   0.6      1       4
+Waiting:        0    1   0.6      1       3
+PORT=18090 C=100
+Complete requests:      400
+Failed requests:        0
+Requests per second:    17037.95 [#/sec] (mean)
+Time per request:       5.869 [ms] (mean)
+Time per request:       0.059 [ms] (mean, across all concurrent requests)
+Processing:     0    3   1.2      3       7
+Waiting:        0    3   1.2      3       7
+PORT=18090 C=200
+Complete requests:      400
+Failed requests:        0
+Requests per second:    14010.02 [#/sec] (mean)
+Time per request:       14.276 [ms] (mean)
+Time per request:       0.071 [ms] (mean, across all concurrent requests)
+Processing:     1    6   2.4      6      12
+Waiting:        0    6   2.4      6       9
+PORT=18097 C=1
+Complete requests:      400
+Failed requests:        366
+Requests per second:    8785.42 [#/sec] (mean)
+Time per request:       0.114 [ms] (mean)
+Time per request:       0.114 [ms] (mean, across all concurrent requests)
+Processing:     0    0   0.0      0       1
+Waiting:        0    0   0.0      0       1
+PORT=18097 C=10
+Complete requests:      400
+Failed requests:        0
+Requests per second:    30532.02 [#/sec] (mean)
+Time per request:       0.328 [ms] (mean)
+Time per request:       0.033 [ms] (mean, across all concurrent requests)
+Processing:     0    0   0.2      0       1
+Waiting:        0    0   0.2      0       1
+PORT=18097 C=25
+Complete requests:      400
+Failed requests:        0
+Requests per second:    31829.39 [#/sec] (mean)
+Time per request:       0.785 [ms] (mean)
+Time per request:       0.031 [ms] (mean, across all concurrent requests)
+Processing:     0    1   0.4      1       2
+Waiting:        0    1   0.3      0       2
+PORT=18097 C=50
+Complete requests:      400
+Failed requests:        0
+Requests per second:    23795.36 [#/sec] (mean)
+Time per request:       2.101 [ms] (mean)
+Time per request:       0.042 [ms] (mean, across all concurrent requests)
+Processing:     0    1   0.6      1       4
+Waiting:        0    1   0.6      1       3
+PORT=18097 C=100
+Complete requests:      400
+Failed requests:        0
+Requests per second:    19588.64 [#/sec] (mean)
+Time per request:       5.105 [ms] (mean)
+Time per request:       0.051 [ms] (mean, across all concurrent requests)
+Processing:     1    3   1.1      2       7
+Waiting:        0    2   1.1      2       6
+PORT=18097 C=200
+Complete requests:      400
+Failed requests:        0
+Requests per second:    13445.38 [#/sec] (mean)
+Time per request:       14.875 [ms] (mean)
+Time per request:       0.074 [ms] (mean, across all concurrent requests)
+Processing:     1    6   2.3      7      13
+Waiting:        0    6   2.3      7       9
